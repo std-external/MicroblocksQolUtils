@@ -53,6 +53,7 @@ public sealed class MaterialChapterSelect : Oui, IMaterialAcrylicPage {
     private string TouchContext => $"chapters:{selectedLevelSet}:{searchText}";
     private string imeText = "";
     private bool searchFocused;
+    private readonly TextCaretBlink searchBlink = new();
 
     public bool SuppressNormalRender { get; set; }
 
@@ -124,6 +125,7 @@ public sealed class MaterialChapterSelect : Oui, IMaterialAcrylicPage {
         cardScroll.Update(MaxCardScroll(layout));
         levelSetScroll.Update(MaxLevelSetScroll(layout));
         ease = Calc.Approach(ease, display ? 1f : 0f, Engine.DeltaTime * 7f);
+        searchBlink.Advance(Engine.DeltaTime);
         UpdateInteractions(layout);
         if (Focused && display) UpdateInput();
         base.Update();
@@ -961,11 +963,15 @@ public sealed class MaterialChapterSelect : Oui, IMaterialAcrylicPage {
         string text = shown.Length == 0 ? "搜索地图、地图集或 SID…" : shown;
         Color color = shown.Length == 0 ? palette.OnSurfaceVariant * 0.68f : palette.OnSurface;
         Vector2 textPosition = new(search.X + 56f, search.Center.Y);
-        string visibleText = MaterialTextUtil.Ellipsize(text, search.Width - 78f, 0.36f);
-        SystemTtfFont.DrawVisual(visibleText, textPosition, new Vector2(0f, 0.5f), 0.36f, color * alpha);
-        if (searchFocused && Scene.BetweenInterval(0.5f)) {
-            string visibleInput = MaterialTextUtil.Ellipsize(shown, search.Width - 78f, 0.36f);
-            float caretX = textPosition.X + SystemTtfFont.MeasureVisible(visibleInput, 0.36f).X + 2f;
+        // Advance measuring and pen-aligned drawing: spaces count for their width, and the
+        // caret sits where the next character will start.
+        SystemTtfFont.DrawAdvance(
+            MaterialTextUtil.Ellipsize(text, search.Width - 78f, 0.36f, byAdvance: true),
+            textPosition, new Vector2(0f, 0.5f), 0.36f, color * alpha);
+        if (searchFocused && searchBlink.Visible) {
+            string visibleInput = MaterialTextUtil.Ellipsize(shown, search.Width - 78f, 0.36f,
+                byAdvance: true);
+            float caretX = textPosition.X + SystemTtfFont.MeasureAdvance(visibleInput, 0.36f) + 2f;
             MaterialUi.Line(new Vector2(caretX, search.Y + 11f),
                 new Vector2(caretX, search.Bottom - 11f), 2f, palette.Primary * alpha);
         }
@@ -989,6 +995,7 @@ public sealed class MaterialChapterSelect : Oui, IMaterialAcrylicPage {
             return;
         }
         imeText = "";
+        searchBlink.Reset();
         FilterEntries(keepArea: true);
     }
 
@@ -996,6 +1003,7 @@ public sealed class MaterialChapterSelect : Oui, IMaterialAcrylicPage {
         if (searchFocused == focused) return;
         searchFocused = focused;
         if (focused) {
+            searchBlink.Reset();
             TextInput.OnInput += OnTextInput;
             TextInputEXT.TextEditing += OnTextEditing;
             MaterialTextInputFocus.Focus(this);
@@ -1010,7 +1018,9 @@ public sealed class MaterialChapterSelect : Oui, IMaterialAcrylicPage {
     private void OnTextEditing(string? text, int start, int length) {
         _ = start;
         _ = length;
-        if (searchFocused) imeText = text ?? "";
+        if (!searchFocused) return;
+        imeText = text ?? "";
+        searchBlink.Reset();
     }
 
     private static string CleanGroupTitle(string collabName, string fallback) {

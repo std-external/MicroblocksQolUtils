@@ -72,6 +72,7 @@ internal sealed class TextEntryOverlay : Entity {
     private float spaceRepeat;
     private float error;
     private bool opened;
+    private readonly TextCaretBlink blink = new();
 
     public TextEntryOverlay(
         string title,
@@ -98,6 +99,7 @@ internal sealed class TextEntryOverlay : Entity {
     public override void Added(Scene scene) {
         base.Added(scene);
         opened = true;
+        blink.Reset();
         TextInput.OnInput += OnTextInput;
         MaterialTextInputFocus.Focus(this);
     }
@@ -120,6 +122,7 @@ internal sealed class TextEntryOverlay : Entity {
     public override void Update() {
         base.Update();
         error = Calc.Approach(error, 0f, Engine.RawDeltaTime * 4f);
+        blink.Advance(Engine.RawDeltaTime);
         if (!opened) return;
 
         if (Input.MenuCancel.Pressed || MaterialTextInputFocus.Pressed(Keys.Escape)) {
@@ -153,6 +156,8 @@ internal sealed class TextEntryOverlay : Entity {
         else if (MaterialTextInputFocus.Pressed(Keys.Home)) edit.MoveHome();
         else if (MaterialTextInputFocus.Pressed(Keys.End)) edit.MoveEnd();
         else if (MaterialTextInputFocus.Pressed(Keys.Delete)) edit.Delete();
+        else return;
+        blink.Reset();
     }
 
     private void UpdateHover() {
@@ -195,6 +200,7 @@ internal sealed class TextEntryOverlay : Entity {
             UiFontWeight.Bold);
         edit.SetCursor(TextEditGeometry.IndexFromX(edit, mouse.X - (field.X + 24f), window,
             0.36f, UiFontWeight.Bold));
+        blink.Reset();
     }
 
     private void UpdateNavigation() {
@@ -325,12 +331,14 @@ internal sealed class TextEntryOverlay : Entity {
             return;
         }
         error = 0f;
+        blink.Reset();
         Audio.Play("event:/ui/main/button_select");
     }
 
     private void Backspace() {
         if (!edit.Backspace()) return;
         error = 0f;
+        blink.Reset();
         Audio.Play("event:/ui/main/button_back");
     }
 
@@ -461,12 +469,14 @@ internal sealed class TextEntryOverlay : Entity {
         string after = window.Text[caretOffset..];
         bool empty = edit.Text.Length == 0;
         Color color = empty ? palette.OnSurfaceVariant * 0.7f : palette.OnSurface;
-        MaterialUiKit.Text(empty ? "输入内容…" : before + after,
-            new Vector2(field.X + 24f, field.Center.Y), new Vector2(0f, 0.5f),
-            MaterialTextRole.Label, color, 1f, scaleOverride: 0.36f);
+        // Pen-aligned draw keeps the origin the caret is measured from, so leading spaces
+        // take their real width instead of pulling the run out of the field.
+        SystemTtfFont.DrawAdvance(empty ? "输入内容…" : before + after,
+            new Vector2(field.X + 24f, field.Center.Y), new Vector2(0f, 0.5f), 0.36f, color,
+            UiFontWeight.Bold);
 
-        if (Scene.BetweenInterval(0.5f)) {
-            float width = SystemTtfFont.MeasureVisible(before, 0.36f, UiFontWeight.Bold).X;
+        if (blink.Visible) {
+            float width = SystemTtfFont.MeasureAdvance(before, 0.36f, UiFontWeight.Bold);
             float caretX = Math.Min(field.Right - 100f, field.X + 24f + width);
             MaterialUi.Line(new Vector2(caretX, field.Y + 20f),
                 new Vector2(caretX, field.Bottom - 20f), 2.5f, palette.Primary);

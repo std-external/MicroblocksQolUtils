@@ -109,6 +109,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private readonly TextEditBuffer settingSearch = new("", SearchTextLimit);
     private readonly TextKeyRepeat searchLeftRepeat = new();
     private readonly TextKeyRepeat searchRightRepeat = new();
+    private readonly TextCaretBlink searchBlink = new();
     private string imeText = "";
     private SearchTarget searchTarget;
     private bool configOverlayOpen;
@@ -121,8 +122,12 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private string inlineIme = "";
     private bool inlineInputSubscribed;
     private float inlineError;
+    private readonly TextCaretBlink inlineBlink = new();
     private readonly TextKeyRepeat inlineLeftRepeat = new();
     private readonly TextKeyRepeat inlineRightRepeat = new();
+    // The click that committed an inline edit only updates the highlighted row; it must not
+    // also activate whatever control it landed on (that one-click flow is a separate change).
+    private bool skipClickAfterInlineExit;
 
     public bool SuppressNormalRender { get; set; }
 
@@ -237,6 +242,9 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         inlineError = Calc.Approach(inlineError, 0f, Engine.RawDeltaTime * 4f);
         inputDelay -= Engine.RawDeltaTime;
         sliderAudioCooldown = Math.Max(0f, sliderAudioCooldown - Engine.RawDeltaTime);
+        inlineBlink.Advance(Engine.RawDeltaTime);
+        searchBlink.Advance(Engine.RawDeltaTime);
+        if (!MaterialTouch.CheckLeftButton) skipClickAfterInlineExit = false;
         UpdateInteractions(layout);
 
         if (!display) {
@@ -265,13 +273,17 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             return;
         }
         if (inlineEditing is not null) {
-            UpdateInlineEdit(layout);
-            menu.Focused = false;
-            return;
+            if (UpdateInlineEdit(layout)) {
+                menu.Focused = false;
+                return;
+            }
+            // The click that closed the field is handled below as a normal interaction so the
+            // highlighted row follows the pointer in this very frame; it only selects.
+            skipClickAfterInlineExit = true;
         }
         bool acceptsInput = pauseLevel is not null || Selected && Focused;
         if (acceptsInput && inputDelay <= 0f && dropdownItem is null && compositePopupItem is null
-            && UpdateSearchInput(layout)) {
+            && !skipClickAfterInlineExit && UpdateSearchInput(layout)) {
             CancelSliderDrag();
             menu.Focused = false;
             menu.Update();
@@ -734,6 +746,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         inlineText = new TextEditBuffer(setting.Value(), setting.MaxLength);
         inlineIme = "";
         inlineError = 0f;
+        inlineBlink.Reset();
         inlineLeftRepeat.Reset();
         inlineRightRepeat.Reset();
         Audio.Play("event:/ui/main/savefile_rename_start");
@@ -742,50 +755,57 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         if (menu is not null) menu.Focused = false;
     }
 
-    private void UpdateInlineEdit(ModOptionsLayout layout) {
+    /// <summary>
+    /// Runs one frame of the inline editor. Returns false when this frame's click ended the
+    /// edit, so <see cref="Update"/> can keep going and refresh the highlighted row right away
+    /// instead of waiting for the next mouse move.
+    /// </summary>
+    private bool UpdateInlineEdit(ModOptionsLayout layout) {
         if (inlineText is null) {
             CancelInlineEdit();
-            return;
+            return false;
         }
         if (MaterialTextInputFocus.Pressed(Keys.Escape) || Input.MenuCancel.Pressed) {
             CancelInlineEdit();
-            return;
+            return false;
         }
         if (MaterialTextInputFocus.Pressed(Keys.Enter)) {
             CommitInlineEdit();
-            return;
+            return false;
         }
         bool extend = MaterialTextInputFocus.ShiftDown;
         if (TextEditShortcuts.Handle(inlineText)) {
             inlineIme = "";
             inlineError = 0f;
+            inlineBlink.Reset();
         } else {
             // Left/right repeat while held, like a native text box; Home/End/Delete are single-shot.
             bool left = inlineLeftRepeat.Update(MaterialTextInputFocus.Down(Keys.Left),
                 Engine.RawDeltaTime);
             bool right = inlineRightRepeat.Update(MaterialTextInputFocus.Down(Keys.Right),
                 Engine.RawDeltaTime);
+            bool moved = true;
             if (left) inlineText.MoveLeft(extend);
             else if (right) inlineText.MoveRight(extend);
             else if (MaterialTextInputFocus.Pressed(Keys.Home)) inlineText.MoveHome(extend);
             else if (MaterialTextInputFocus.Pressed(Keys.End)) inlineText.MoveEnd(extend);
             else if (MaterialTextInputFocus.Pressed(Keys.Delete)) inlineText.Delete();
+            else moved = false;
+            if (moved) inlineBlink.Reset();
         }
 
-        if (!MaterialTouch.PressedLeftButton) return;
+        if (!MaterialTouch.PressedLeftButton) return true;
         MaterialRect? field = null;
         foreach (RowPlacement placement in RowPlacements(layout)) {
-            if (placement.Item != inlineEditing!.Item) continue;
+            if (placement.Item != inlineEditing?.Item) continue;
             field = TextControlRect(placement.Rect);
             break;
         }
-        if (field is not { } control) {
+        // Anything outside this field (another row, another field, empty space) commits and
+        // hands the click back to the normal interaction pass.
+        if (field is not { } control || !control.Contains(MaterialTouch.Position)) {
             CommitInlineEdit();
-            return;
-        }
-        if (!control.Contains(MaterialTouch.Position)) {
-            CommitInlineEdit();
-            return;
+            return false;
         }
         // Click inside the field moves the caret to the nearest character boundary.
         TextEditGeometry.TextWindow window = TextEditGeometry.Window(inlineText,
@@ -793,6 +813,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         inlineText.SetCursor(TextEditGeometry.IndexFromX(inlineText,
             MaterialTouch.Position.X - (control.X + 15f), window, 0.27f, UiFontWeight.Bold), extend);
         inlineIme = "";
+        inlineBlink.Reset();
+        return true;
     }
 
     private void OnInlineInput(char character) {
@@ -811,12 +833,15 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
         inlineIme = "";
         inlineError = 0f;
+        inlineBlink.Reset();
     }
 
     private void OnInlineEditing(string? text, int start, int length) {
         _ = start;
         _ = length;
-        if (inlineEditing is not null) inlineIme = text ?? "";
+        if (inlineEditing is null) return;
+        inlineIme = text ?? "";
+        inlineBlink.Reset();
     }
 
     private void CommitInlineEdit() {
@@ -1101,6 +1126,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             0.28f, UiFontWeight.Regular);
         buffer.SetCursor(TextEditGeometry.IndexFromX(buffer, mouse.X - (rect.X + 54f), window,
             0.28f, UiFontWeight.Regular), MaterialTextInputFocus.ShiftDown);
+        searchBlink.Reset();
         Audio.Play("event:/ui/main/button_select");
     }
 
@@ -1119,6 +1145,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         else if (MaterialTextInputFocus.Pressed(Keys.Home)) buffer.MoveHome(shift);
         else if (MaterialTextInputFocus.Pressed(Keys.End)) buffer.MoveEnd(shift);
         else if (MaterialTextInputFocus.Pressed(Keys.Delete)) buffer.Delete();
+        else return;
+        searchBlink.Reset();
     }
 
     private void SetSearchTarget(SearchTarget target) {
@@ -1134,6 +1162,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             settingSearch.CollapseSelection();
         }
         if (!wasFocused && isFocused) {
+            searchBlink.Reset();
             TextInput.OnInput += OnTextInput;
             TextInputEXT.TextEditing += OnTextEditing;
             MaterialTextInputFocus.Focus(this);
@@ -1152,13 +1181,16 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             : !char.IsControl(character) && buffer.Insert(character);
         if (!changed) return;
         imeText = "";
+        searchBlink.Reset();
         SearchChanged();
     }
 
     private void OnTextEditing(string? text, int start, int length) {
         _ = start;
         _ = length;
-        if (searchTarget != SearchTarget.None) imeText = text ?? "";
+        if (searchTarget == SearchTarget.None) return;
+        imeText = text ?? "";
+        searchBlink.Reset();
     }
 
     private void SearchChanged() {
@@ -1380,6 +1412,13 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         // scroll would immediately pull the scroll target back toward it.
         if (scrolled) return;
         if (!MaterialTouch.WasMoved && !MaterialTouch.PressedLeftButton) return;
+        if (skipClickAfterInlineExit) {
+            // Same click that committed the inline edit: it only moves the highlight onto the
+            // row under the pointer (so the selected row is current immediately), it does not
+            // activate that row's control.
+            if (RowAt(mouse, layout) is { } hovered) SelectItem(hovered.Item);
+            return;
+        }
         int tabIndex = TabIndexAt(mouse, layout);
         if (tabIndex >= 0) {
             ModTab tab = tabs[tabIndex];
@@ -2142,9 +2181,9 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             shown = before + inlineIme + after;
             empty = shown.Length == 0;
             textColor = palette.OnSurface;
-            if (Scene?.BetweenInterval(0.5f) == true) {
-                float caretWidth = SystemTtfFont.MeasureVisible(before + inlineIme, 0.27f,
-                    UiFontWeight.Bold).X;
+            if (inlineBlink.Visible) {
+                float caretWidth = SystemTtfFont.MeasureAdvance(before + inlineIme, 0.27f,
+                    UiFontWeight.Bold);
                 float caretX = Math.Min(control.Right - 36f, control.X + 15f + caretWidth);
                 MaterialUi.Line(new Vector2(caretX, control.Y + 8f),
                     new Vector2(caretX, control.Bottom - 8f), 2f, palette.Primary);
@@ -2157,13 +2196,13 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             MaterialUiKit.Icon("edit", new Vector2(control.Right - 26f, control.Center.Y), 20f,
                 enabled ? palette.Primary : palette.OnSurfaceVariant * 0.5f, alpha);
         }
-        MaterialUiKit.Text(MaterialTextUtil.Ellipsize(
+        // Pen-aligned drawing and advance measuring: the value may start (or end) with
+        // spaces, and those must take their real width instead of collapsing onto the ink.
+        SystemTtfFont.DrawAdvance(MaterialTextUtil.Ellipsize(
                 empty ? UiText("microblocks_qol_modoptions_text_placeholder", "点击输入") : shown,
-                textWidth, 0.27f, UiFontWeight.Bold),
-            new Vector2(control.X + 15f, control.Center.Y), new Vector2(0f, 0.5f),
-            MaterialTextRole.Label,
-            enabled ? textColor : textColor * 0.45f,
-            alpha, scaleOverride: 0.27f);
+                textWidth, 0.27f, UiFontWeight.Bold, byAdvance: true),
+            new Vector2(control.X + 15f, control.Center.Y), new Vector2(0f, 0.5f), 0.27f,
+            (enabled ? textColor : textColor * 0.45f) * alpha, UiFontWeight.Bold);
     }
 
     private static MaterialRect TextControlRect(MaterialRect rect) => new(
@@ -2233,11 +2272,13 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         bool empty = shown.Length == 0;
         string text = empty ? placeholder : shown;
         Color color = empty ? palette.OnSurfaceVariant * 0.64f : palette.OnSurface;
-        SystemTtfFont.DrawVisual(MaterialTextUtil.Ellipsize(text, textWidth, 0.28f), textPosition,
+        // Same origin the caret is measured from, so spaces do not shift the run under it.
+        SystemTtfFont.DrawAdvance(
+            MaterialTextUtil.Ellipsize(text, textWidth, 0.28f, byAdvance: true), textPosition,
             new Vector2(0f, 0.5f), 0.28f, color * alpha);
-        if (focused && Scene.BetweenInterval(0.5f)) {
+        if (focused && searchBlink.Visible) {
             float caretX = Math.Min(rect.Right - 12f, textPosition.X
-                + SystemTtfFont.MeasureVisible(before + imeText, 0.28f).X + 2f);
+                + SystemTtfFont.MeasureAdvance(before + imeText, 0.28f) + 2f);
             MaterialUi.Line(new Vector2(caretX, rect.Y + 9f), new Vector2(caretX, rect.Bottom - 9f),
                 2f, palette.Primary * alpha);
         }
@@ -2257,8 +2298,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         int to = Math.Clamp(buffer.SelectionStart + buffer.SelectionLength - window.Start, 0,
             window.Text.Length);
         if (to <= from) return;
-        float left = textX + SystemTtfFont.MeasureVisible(window.Text[..from], scale, weight).X;
-        float right = textX + SystemTtfFont.MeasureVisible(window.Text[..to], scale, weight).X;
+        float left = textX + SystemTtfFont.MeasureAdvance(window.Text[..from], scale, weight);
+        float right = textX + SystemTtfFont.MeasureAdvance(window.Text[..to], scale, weight);
         if (right - left <= 0.5f) return;
         MaterialUi.RoundedRect(left, centerY - 11f, right - left, 22f, 4f,
             palette.Primary * (alpha * 0.30f));

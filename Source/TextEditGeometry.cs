@@ -3,12 +3,14 @@ using Microsoft.Xna.Framework;
 namespace Celeste.Mod.MicroblocksQolUtils;
 
 /// <summary>
-/// Width measurement for <see cref="TextEditBuffer"/>: every position comes from the TTF font,
-/// so CJK/full-width glyphs count twice and the caret never drifts half a cell.
+/// Width measurement for <see cref="TextEditBuffer"/>. Every position comes from the pen
+/// advances of the glyphs, so CJK/full-width glyphs count twice, spaces count their real
+/// width (they have no ink, which is why ink measurements collapsed the caret onto the first
+/// of a run of spaces) and the caret never drifts half a cell.
 /// </summary>
 internal static class TextEditGeometry {
     public static float CaretWidth(TextEditBuffer buffer, float scale, UiFontWeight weight) =>
-        SystemTtfFont.MeasureVisible(buffer.Text[..buffer.Cursor], scale, weight).X;
+        SystemTtfFont.MeasureAdvance(buffer.Text[..buffer.Cursor], scale, weight);
 
     /// <summary>
     /// Window of the text around the caret, plus the index where the window starts and the
@@ -20,13 +22,13 @@ internal static class TextEditGeometry {
         string text = buffer.Text;
         int start = 0;
         while (start < buffer.Cursor
-            && SystemTtfFont.MeasureVisible(text[start..buffer.Cursor], scale, weight).X
+            && SystemTtfFont.MeasureAdvance(text[start..buffer.Cursor], scale, weight)
             > maxWidth - 10f) {
             start++;
         }
         string shown = start >= text.Length ? "" : text[start..];
-        if (SystemTtfFont.MeasureVisible(shown, scale, weight).X > maxWidth) {
-            shown = MaterialTextUtil.Ellipsize(shown, maxWidth, scale, weight);
+        if (SystemTtfFont.MeasureAdvance(shown, scale, weight) > maxWidth) {
+            shown = MaterialTextUtil.Ellipsize(shown, maxWidth, scale, weight, byAdvance: true);
         }
         return new TextWindow(shown, start, Math.Clamp(buffer.Cursor - start, 0, shown.Length));
     }
@@ -39,7 +41,9 @@ internal static class TextEditGeometry {
         int best = window.Start;
         float bestDistance = float.MaxValue;
         for (int index = window.Start; index <= Math.Min(end, text.Length); index++) {
-            float width = SystemTtfFont.MeasureVisible(text[window.Start..index], scale, weight).X;
+            // Prefix measurement (not a sum of single glyphs) keeps the hit test identical to
+            // the caret positions, which are also measured from the string start.
+            float width = SystemTtfFont.MeasureAdvance(text[window.Start..index], scale, weight);
             float distance = Math.Abs(width - localX);
             if (distance >= bestDistance) continue;
             bestDistance = distance;

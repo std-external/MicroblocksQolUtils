@@ -64,6 +64,17 @@ public static class SystemTtfFont {
         UiFontWeight weight = UiFontWeight.Regular
     ) => MeasureMetrics(text, RasterContext.Create(scale), weight).VisualBounds.Size;
 
+    /// <summary>
+    /// Advance width of a run: the sum of the glyph advances, i.e. where the pen ends up after
+    /// the last character. Unlike <see cref="MeasureVisible"/> this includes spaces and other
+    /// inkless characters, so caret and selection geometry has to use it.
+    /// </summary>
+    public static float MeasureAdvance(
+        string text,
+        float scale = 1f,
+        UiFontWeight weight = UiFontWeight.Regular
+    ) => MeasureMetrics(text, RasterContext.Create(scale), weight).LayoutSize.X;
+
     public static void Draw(
         string text,
         Vector2 position,
@@ -97,6 +108,30 @@ public static class SystemTtfFont {
         TextMetrics metrics = MeasureMetrics(text, context, weight);
         Vector2 origin = metrics.VisualBounds.Location + metrics.VisualBounds.Size * justify;
         DrawWithOutline(text, position, origin, context, color, outline, outlineColor, weight);
+    }
+
+    /// <summary>
+    /// Draws a run with its pen origin at <paramref name="position"/> instead of aligning the
+    /// ink bounding box, so leading spaces keep their real width (text editing needs the same
+    /// origin the caret is measured from). Vertical justification stays ink based so rows do
+    /// not shift.
+    /// </summary>
+    public static void DrawAdvance(
+        string text,
+        Vector2 position,
+        Vector2 justify,
+        float scale,
+        Color color,
+        UiFontWeight weight = UiFontWeight.Regular
+    ) {
+        if (string.IsNullOrEmpty(text)) return;
+        Prepare();
+        RasterContext context = RasterContext.Create(scale);
+        TextMetrics metrics = MeasureMetrics(text, context, weight);
+        Vector2 origin = new(
+            metrics.LayoutSize.X * justify.X,
+            metrics.VisualBounds.Location.Y + metrics.VisualBounds.Size.Y * justify.Y);
+        DrawCore(text, position, origin, context, color, weight);
     }
 
     public static void Dispose() {

@@ -9,11 +9,17 @@ internal static class MaterialTextUtil {
         string value,
         float maxWidth,
         float scale,
-        UiFontWeight weight = UiFontWeight.Regular
+        UiFontWeight weight = UiFontWeight.Regular,
+        bool byAdvance = false
     ) {
         if (string.IsNullOrEmpty(value) || maxWidth <= 0f) return maxWidth > 0f ? value : "";
-        if (SystemTtfFont.MeasureVisible(value, scale, weight).X <= maxWidth) return value;
-        if (SystemTtfFont.MeasureVisible(Ellipsis, scale, weight).X > maxWidth) return "";
+        // Text fields measure by advance so inkless characters (spaces) still count; plain
+        // labels keep the ink width that matches how they are drawn.
+        float Width(string text) => byAdvance
+            ? SystemTtfFont.MeasureAdvance(text, scale, weight)
+            : SystemTtfFont.MeasureVisible(text, scale, weight).X;
+        if (Width(value) <= maxWidth) return value;
+        if (Width(Ellipsis) > maxWidth) return "";
 
         int[] textElements = StringInfo.ParseCombiningCharacters(value);
         int low = 0;
@@ -22,7 +28,7 @@ internal static class MaterialTextUtil {
             int middle = (low + high + 1) / 2;
             int end = middle < textElements.Length ? textElements[middle] : value.Length;
             string candidate = value[..end].TrimEnd() + Ellipsis;
-            if (SystemTtfFont.MeasureVisible(candidate, scale, weight).X <= maxWidth) low = middle;
+            if (Width(candidate) <= maxWidth) low = middle;
             else high = middle - 1;
         }
 

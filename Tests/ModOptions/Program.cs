@@ -141,6 +141,42 @@ Check(repeat.Update(true, TextKeyRepeat.Interval * 0.6f),
 repeat.Update(false, 0f);
 Check(repeat.Update(true, 0f), "releasing and pressing again should act immediately");
 
+// --- TextCaretBlink: starts visible, holds the visible half, then blinks ---
+
+var blink = new TextCaretBlink();
+Check(blink.Visible, "a fresh caret should be visible");
+blink.Advance(TextCaretBlink.HalfPeriod * 0.5f);
+Check(blink.Visible, "the caret should stay visible for the first half of the cycle");
+blink.Advance(TextCaretBlink.HalfPeriod * 0.6f);
+Check(!blink.Visible, "the caret should be hidden for the second half of the cycle");
+blink.Advance(TextCaretBlink.HalfPeriod);
+Check(blink.Visible, "the caret should come back at the start of a new cycle");
+blink.Advance(TextCaretBlink.HalfPeriod + TextCaretBlink.HalfPeriod * 0.1f);
+Check(!blink.Visible, "a full cycle should land back in the hidden half");
+
+// Moving the caret or typing restarts the cycle from the visible half, so the caret never
+// disappears right after a keystroke.
+blink.Reset();
+Check(blink.Visible, "moving the caret should restart the visible half");
+blink.Advance(TextCaretBlink.HalfPeriod * 0.25f);
+blink.Reset();
+blink.Advance(TextCaretBlink.HalfPeriod * 0.25f);
+Check(blink.Visible, "a reset should restart the cycle, not just keep the phase");
+blink.Advance(TextCaretBlink.HalfPeriod * 4.3f);
+Check(blink.Visible, "the cycle should wrap around exactly");
+
+// --- TextEditBuffer: spaces and caret geometry stay independent of the ink ---
+
+var spaced = new TextEditBuffer("  a  ", 16);
+spaced.SetCursor(0);
+Check(spaced.Cursor == 0, "the caret should sit before the leading spaces");
+spaced.SetCursor(3);
+Check(spaced.Cursor == 3, "the caret should sit between the spaces and the letter");
+Check(spaced.SelectionLength == 0, "setting the caret without extending should drop the selection");
+spaced.SetCursor(2);
+spaced.MoveEnd(extend: true);
+Check(spaced.SelectedText == "a  ", "a selection should keep the trailing spaces");
+
 Console.WriteLine($"Text editing tests passed ({assertions} assertions)");
 
 enum TestMode {
