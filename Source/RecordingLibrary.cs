@@ -14,10 +14,21 @@ internal readonly record struct RecordingLibraryEntry(
     string RelativeDirectory,
     DateTime ModifiedAt,
     long SizeBytes,
-    RecordingLibraryKind Kind
+    RecordingLibraryKind Kind,
+    /// <summary>Source still under .working: the row waits for an explicit export.</summary>
+    bool Pending = false,
+    /// <summary>Recording source of a pending row; empty for finished MP4 files.</summary>
+    string Source = "",
+    /// <summary>Pending row that came from an interrupted recording (no sealed timeline).</summary>
+    bool Recovered = false
 );
 
 internal static class RecordingLibrary {
+    // Leftovers are only removed once they are clearly abandoned: an export that is
+    // still starting up must never lose its scratch files.
+    private static readonly TimeSpan WorkingArtifactAge = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan OrphanAge = TimeSpan.FromHours(1);
+
     public static IReadOnlyList<RecordingLibraryEntry> Scan() {
         string root = AutoRecorder.RecordingRoot;
         Dictionary<string, RecordingLibraryEntry> entries = new(StringComparer.OrdinalIgnoreCase);
@@ -49,6 +60,37 @@ internal static class RecordingLibrary {
                         // Finalization/retention can rename or remove a file during a refresh.
                     }
                 }
+            }
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/Library");
+        }
+
+        // Recording sources that stopped but were not exported yet (a clean level exit,
+        // or a crash that left a manifest behind) are listed as pending rows.
+        try {
+            foreach (PendingRecording pending in RecordingPending.List(root)) {
+                RecordingManifest manifest = pending.Manifest;
+                if (manifest.Output.Length == 0) continue;
+                string output = Path.GetFullPath(manifest.Output);
+                if (!IsSafeRecording(output) || entries.ContainsKey(output)) continue;
+                if (File.Exists(output) && File.Exists(output + ".timeline.json")) {
+                    // The export finished but the source cleanup did not run (process died
+                    // in between); the MP4 already owns this row, so drop the stale source.
+                    RecordingPending.Delete(pending.Source);
+                    continue;
+                }
+                FileInfo source = new(pending.Source);
+                entries[output] = new RecordingLibraryEntry(
+                    output,
+                    Path.GetFileName(output),
+                    RelativeDirectory(root, Path.GetDirectoryName(output)),
+                    DateTimeOffset.FromUnixTimeMilliseconds(manifest.CreatedAtUnixMs).LocalDateTime,
+                    source.Length,
+                    KindOf(root, output),
+                    Pending: true,
+                    Source: pending.Source,
+                    Recovered: !manifest.Sealed
+                );
             }
         } catch (Exception exception) {
             Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/Library");
@@ -90,6 +132,9 @@ internal static class RecordingLibrary {
         }
     }
 
+    public static bool ExportPending(string source, out string error) =>
+        AutoRecorder.ExportPending(source, out error);
+
     public static bool DeleteRecording(string path, out string error) {
         try {
             if (AutoRecorder.TryGetFinalizationProgress(path, out _, out _)) {
@@ -109,6 +154,120 @@ internal static class RecordingLibrary {
             Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/DeleteFile");
             return false;
         }
+    }
+
+    /// <summary>Delete a pending recording together with its source, sidecars and manifest.</summary>
+    public static bool DeletePending(string source, out string error) {
+        try {
+            if (RecordingPending.IsActive(source)) {
+                error = "录像仍在录制或收尾中";
+                return false;
+            }
+            if (!RecordingPending.TryGet(AutoRecorder.RecordingRoot, source, out RecordingManifest? manifest)
+                || manifest is null) {
+                error = "未找到待导出的录像";
+                return false;
+            }
+            if (AutoRecorder.TryGetFinalizationProgress(manifest.Output, out _, out _)) {
+                error = "录像仍在导出中";
+                return false;
+            }
+            RecordingPending.Delete(source);
+            error = "";
+            return true;
+        } catch (Exception exception) {
+            error = exception.Message;
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/DeletePending");
+            return false;
+        }
+    }
+
+    /// <summary>Remove the native finalizer's scratch files for an output that failed.</summary>
+    internal static void DeleteFinalizerArtifacts(string output) {
+        string directory = Path.GetDirectoryName(output) ?? "";
+        string stem = Path.GetFileNameWithoutExtension(output);
+        foreach (string name in new[] {
+                     $"{stem}.working.mp4", $"{stem}.working.video.mp4",
+                     $"{stem}.working.audio.m4a", $"{stem}.working.mix.f32"
+                 }) {
+            try { File.Delete(Path.Combine(directory, name)); } catch { }
+        }
+    }
+
+    /// <summary>Startup cleanup: scratch files of interrupted exports and sources whose
+    /// manifest is gone (or manifests whose source is gone) from an earlier process.</summary>
+    internal static int PruneArtifacts(string root) {
+        if (!Directory.Exists(root)) return 0;
+        int deleted = 0;
+        DateTime now = DateTime.UtcNow;
+        try {
+            foreach (string path in Directory.EnumerateFiles(root, "*.working.*", SearchOption.AllDirectories)) {
+                if (OutputForArtifact(path) is not { } output) continue;
+                if (AutoRecorder.TryGetFinalizationProgress(output, out _, out _)) continue;
+                try {
+                    if (now - File.GetLastWriteTimeUtc(path) < WorkingArtifactAge) continue;
+                    File.Delete(path);
+                    deleted++;
+                } catch { }
+            }
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/PruneArtifacts");
+        }
+        try {
+            string working = Path.Combine(root, ".working");
+            if (Directory.Exists(working)) {
+                Dictionary<string, List<string>> groups = new(StringComparer.OrdinalIgnoreCase);
+                foreach (string path in Directory.EnumerateFiles(working, "*", SearchOption.AllDirectories)) {
+                    if (SourceOfWorkingFile(path) is not { } source) continue;
+                    if (!groups.TryGetValue(source, out List<string>? files)) groups[source] = files = [];
+                    files.Add(path);
+                }
+                foreach (var (source, files) in groups) {
+                    if (RecordingPending.IsActive(source)) continue;
+                    // A source without a manifest is a death replay (or a recording that
+                    // never registered); a manifest without its source can never export.
+                    if (File.Exists(source) && File.Exists(RecordingPending.ManifestPath(source))) continue;
+                    DateTime newest = DateTime.MinValue;
+                    foreach (string file in files) {
+                        try {
+                            DateTime stamp = File.GetLastWriteTimeUtc(file);
+                            if (stamp > newest) newest = stamp;
+                        } catch { }
+                    }
+                    if (newest == DateTime.MinValue || now - newest < OrphanAge) continue;
+                    foreach (string file in files) {
+                        try { File.Delete(file); deleted++; } catch { }
+                    }
+                }
+            }
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/PruneArtifacts");
+        }
+        return deleted;
+    }
+
+    private static string? OutputForArtifact(string path) {
+        foreach (string suffix in new[] { ".working.video.mp4", ".working.audio.m4a", ".working.mix.f32", ".working.mp4" }) {
+            if (path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                return path[..^suffix.Length] + ".mp4";
+        }
+        return null;
+    }
+
+    private static string? SourceOfWorkingFile(string path) {
+        const string manifestSuffix = ".recovery.json";
+        if (path.EndsWith(manifestSuffix + ".new", StringComparison.OrdinalIgnoreCase))
+            return path[..^(manifestSuffix.Length + ".new".Length)];
+        if (path.EndsWith(manifestSuffix, StringComparison.OrdinalIgnoreCase))
+            return path[..^manifestSuffix.Length];
+        if (path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) return path;
+        foreach (string suffix in new[] {
+                     ".sfxchunks", ".bgmchunks", ".sfxevents", ".music.jsonl", ".capture.json",
+                     RecordingFreezeMarkers.Extension
+                 }) {
+            if (path.EndsWith(".mkv" + suffix, StringComparison.OrdinalIgnoreCase)) return path[..^suffix.Length];
+        }
+        return null;
     }
 
     private static void OpenShell(string path) {

@@ -155,6 +155,9 @@ public static class AutoRecorder {
         On.Celeste.Level.CompleteArea_bool_bool_bool += CompleteArea;
         Everest.Events.Level.OnEnd += LevelEnd;
         Everest.Events.Level.OnExit += LevelExitStarted;
+        Everest.Events.Celeste.OnExiting += GameExiting;
+        Everest.Events.Celeste.OnShutdown += GameExiting;
+        Everest.Events.OnCriticalError += CriticalErrorDetected;
         SpeedrunToolBridge.Load();
         RecordingDeathRecovery.Load();
         RecordingDeathAudio.Load();
@@ -162,7 +165,9 @@ public static class AutoRecorder {
     }
 
     public static void Unload() {
-        SessionState.ResetRun();
+        Everest.Events.Celeste.OnExiting -= GameExiting;
+        Everest.Events.Celeste.OnShutdown -= GameExiting;
+        Everest.Events.OnCriticalError -= CriticalErrorDetected;
         RecordingDeathRecovery.Unload();
         RecordingDeathAudio.Unload();
         SpeedrunToolBridge.Unload();
@@ -172,6 +177,7 @@ public static class AutoRecorder {
         On.Celeste.Level.CompleteArea_bool_bool_bool -= CompleteArea;
         On.Celeste.Level.TransitionTo -= LevelTransitionTo;
         On.Celeste.Player.Die -= PlayerDie;
+        if (current is not null) SealCurrentPending();
         StopAndReset(deleteSource: true);
     }
 
@@ -181,7 +187,9 @@ public static class AutoRecorder {
         if (player is null) return;
         string key = RunKey(level);
         if (!string.Equals(key, runKey, StringComparison.Ordinal)) {
-            if (runKey.Length > 0) StopAndReset(deleteSource: true);
+            // A teleport to another map/area inside the same scene ends the source
+            // like any other level exit: keep it for export instead of deleting it.
+            if (runKey.Length > 0) SealPendingAndReset();
             BeginRun(level);
         }
 
@@ -330,16 +338,15 @@ public static class AutoRecorder {
         int fullRetentionCount = Math.Max(0, settings.RecordingRetentionCount);
         int autoRetentionCount = Math.Max(0, settings.AutoRecordingRetentionCount);
         int deathRetentionCount = Math.Max(0, settings.DeathReplayRetentionCount);
-        if (fullRetentionCount == 0 && autoRetentionCount == 0 && deathRetentionCount == 0) {
-            lastCleanupStatus = "未启用保留上限";
-            return;
-        }
+        int pendingRetentionCount = Math.Max(0, settings.PendingRecordingRetentionCount);
+        bool limitsEnabled = fullRetentionCount > 0 || autoRetentionCount > 0 || deathRetentionCount > 0
+            || pendingRetentionCount > 0;
         if (Interlocked.Exchange(ref cleanupRunning, 1) != 0) return;
         lastCleanupStatus = "清理中";
         _ = Task.Run(() => {
             try {
                 string root = ResolveRecordingRoot();
-                int deleted = 0;
+                int deleted = RecordingLibrary.PruneArtifacts(root);
                 if (fullRetentionCount > 0) {
                     deleted += DeleteOldCompletedRecordings(root, RecordingLibraryKind.Full, fullRetentionCount);
                 }
@@ -349,7 +356,12 @@ public static class AutoRecorder {
                 if (deathRetentionCount > 0) {
                     deleted += DeleteOldCompletedRecordings(root, RecordingLibraryKind.DeathReplay, deathRetentionCount);
                 }
-                lastCleanupStatus = deleted == 0 ? "无需清理" : $"已清理 {deleted} 个";
+                if (pendingRetentionCount > 0) {
+                    deleted += DeleteOldPendingRecordings(root, pendingRetentionCount);
+                }
+                lastCleanupStatus = !limitsEnabled
+                    ? deleted == 0 ? "未启用保留上限" : $"已清理 {deleted} 个"
+                    : deleted == 0 ? "无需清理" : $"已清理 {deleted} 个";
             } catch (Exception exception) {
                 lastCleanupStatus = "清理失败";
                 Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/Cleanup");
@@ -523,8 +535,101 @@ public static class AutoRecorder {
         _ = nextScene;
         _ = shouldReloadPortraits;
         _ = shouldDissociateEntities;
-        if (current is not null || deathReplayCurrent is not null || runKey.Length > 0)
+        if (current is not null || deathReplayCurrent is not null || runKey.Length > 0) {
+            // Every other exit (save & quit, overworld, PICO8, mod teleports, a crashed
+            // level) closes the capture and keeps its source + manifest for a later
+            // export from the recording library. Death replays are still discarded.
+            if (current is not null) SealCurrentPending();
             StopAndReset(deleteSource: true);
+        }
+    }
+
+    private static void SealPendingAndReset() {
+        if (current is not null) SealCurrentPending();
+        StopAndReset(deleteSource: true);
+    }
+
+    private static void GameExiting() {
+        // Window closed or quit: the process is going away, so finalize the active capture
+        // (mkv trailer + event footers) within a bounded wait and keep it pending.
+        if (current is null && deathReplayCurrent is null) return;
+        WaitBounded(SealCurrentPending(), 2);
+        DiscardActiveDeathReplay();
+    }
+
+    private static void CriticalErrorDetected(global::Celeste.Mod.UI.CriticalErrorHandler handler) {
+        if (current is null) return;
+        // The in-game crash handler keeps the process alive; close the capture now so the
+        // source is safely finalized even if the game never exits cleanly. Stop the
+        // session so the crash overlay does not immediately start a second capture.
+        WaitBounded(SealCurrentPending(), 2);
+        SessionState.Stop();
+        DiscardActiveDeathReplay();
+    }
+
+    /// <summary>Death replays are never kept for recovery; their source is dropped.</summary>
+    private static void DiscardActiveDeathReplay() {
+        if (deathReplayCurrent is not { } death) return;
+        deathReplayCurrent = null;
+        WaitBounded(death.StopAsync(), 1);
+        foreach (string file in RecordingPending.SourceFiles(death.Path))
+            try { File.Delete(file); } catch { }
+    }
+
+    private static void WaitBounded(Task? task, double seconds) {
+        if (task is null) return;
+        try {
+            task.Wait(TimeSpan.FromSeconds(seconds));
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder");
+        }
+    }
+
+    /// <summary>Stop the active full recording and keep its source as a pending export.</summary>
+    private static Task? SealCurrentPending() {
+        NativeRoomRecording? recording = current;
+        if (recording is null) return null;
+        ResolvePendingDeathBranch();
+        List<RecordingClip> clips = CaptureCurrentClips(recording);
+        QolSettings settings = MicroblocksQolUtilsModule.Settings;
+        bool unedited = !settings.RecordingEditingEnabled;
+        if (unedited) {
+            clips = recording.TimelineTimeSeconds > 0
+                ? [new(recording.Path, 0, recording.TimelineTimeSeconds, "", 0, BgmFollowsVideo: true)]
+                : [];
+        }
+        if (clips.Count == 0) {
+            DiscardCurrentRecording();
+            return null;
+        }
+        current = null;
+        branchActive = false;
+        RecordingPending.Seal(
+            recording.Path,
+            clips,
+            RecordingPending.OutputFor(recording.Path) ?? NewRecordingOutput(SessionState.Automatic),
+            unedited,
+            !unedited && reconstructBgm,
+            !unedited && settings.RecordingRemoveFreezeFrames,
+            RecordingExportOptions.FromSettings()
+        );
+        Task stop = recording.StopAsync();
+        ObserveStopFailure(stop);
+        // The manifest becomes visible to the pending scan once the drain releases it;
+        // enforce the un-exported limit then.
+        _ = stop.ContinueWith(_ => CleanupRecordings(), CancellationToken.None,
+            TaskContinuationOptions.None, TaskScheduler.Default);
+        ResetFullRecordingState();
+        return stop;
+    }
+
+    private static void ObserveStopFailure(Task stop) {
+        _ = stop.ContinueWith(
+            task => Logger.LogDetailed(task.Exception!, "MicroblocksQolUtils/Recorder"),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default
+        );
     }
 
     private static void BeginRun(Level level) {
@@ -557,6 +662,9 @@ public static class AutoRecorder {
         QolSettings settings = MicroblocksQolUtilsModule.Settings;
         SessionState.Start(SessionState.Next(CarriesGolden(level.Tracker.GetEntity<Player>()) || HasUncollectedGolden(level)),
             settings.GoldenRecordingEnd, settings.GoldenRecordingDeath);
+        // The manifest exists from the first frame, so even a crash within a second of
+        // starting leaves an identifiable source under .working.
+        RecordingPending.Register(path, NewRecordingManifest());
         ActivePrefix.Clear();
         respawnAnchor = null;
         observedRespawnPoint = level.Session.RespawnPoint;
@@ -816,23 +924,97 @@ public static class AutoRecorder {
             RecordingClip? finalClip = CurrentClip(recording.TimelineTimeSeconds);
             if (finalClip is not null) clips.Add(finalClip);
         }
-        bool unedited = !MicroblocksQolUtilsModule.Settings.RecordingEditingEnabled;
+        QolSettings settings = MicroblocksQolUtilsModule.Settings;
+        bool unedited = !settings.RecordingEditingEnabled;
         if (unedited) clips = [new(recording.Path, 0, recording.TimelineTimeSeconds, "", 0, BgmFollowsVideo: true)];
         current = null;
-        Task stop = recording.StopAsync();
+        bool reconstructJob = !unedited && reconstructBgm;
+        bool freezeJob = !unedited && settings.RecordingRemoveFreezeFrames;
+        RecordingExportOptions options = RecordingExportOptions.FromSettings();
         List<RecordingFinalizationJob> jobs = [];
         if (clips.Count > 0) {
-            string output = Path.Combine(
-                SessionState.Automatic ? AutoRecordingRoot : FullRecordingRoot,
-                Sanitize(areaSid),
-                $"{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Sanitize(areaSid)}-{Guid.NewGuid():N}.mp4"
-            );
+            string output = RecordingPending.OutputFor(recording.Path) ?? NewRecordingOutput(SessionState.Automatic);
+            // Seal before stopping: even if the export (or this stop) crashes, the
+            // manifest already holds the complete timeline for a retry from the library.
+            RecordingPending.Seal(recording.Path, clips, output, unedited, reconstructJob, freezeJob, options);
             lastOutput = output;
-            jobs.Insert(0, new RecordingFinalizationJob(clips, output, SessionState.Automatic ? "自动录像" : "手动录像", !unedited && reconstructBgm,
-                !unedited && MicroblocksQolUtilsModule.Settings.RecordingRemoveFreezeFrames, PreferVideoCopy: unedited));
+            jobs.Insert(0, new RecordingFinalizationJob(clips, output,
+                SessionState.Automatic ? "自动录像" : "手动录像", reconstructJob, freezeJob, PreferVideoCopy: unedited));
         }
-        FinishStoppedRecording(recording, stop, jobs);
+        Task stop = recording.StopAsync();
+        FinishStoppedRecording(recording, stop, jobs, options);
         ResetFullRecordingState();
+    }
+
+    private static RecordingManifest NewRecordingManifest() {
+        QolSettings settings = MicroblocksQolUtilsModule.Settings;
+        return new RecordingManifest {
+            Version = 2,
+            Kind = SessionState.Automatic ? "auto" : "full",
+            AreaSid = areaSid,
+            Output = NewRecordingOutput(SessionState.Automatic),
+            CreatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            Seconds = 0,
+            FrameRate = settings.RecordingFrameRate,
+            BitrateKbps = settings.RecordingBitrateKbps,
+            Encoder = settings.RecordingEncoder,
+            BgmEventMapFile = settings.BgmEventMapFile
+        };
+    }
+
+    private static string NewRecordingOutput(bool automatic) => Path.Combine(
+        automatic ? AutoRecordingRoot : FullRecordingRoot,
+        Sanitize(areaSid),
+        $"{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Sanitize(areaSid)}-{Guid.NewGuid():N}.mp4"
+    );
+
+    /// <summary>Export a recording kept under .working (clean stop or crash recovery).</summary>
+    public static bool ExportPending(string source, out string error) {
+        error = "";
+        string root = ResolveRecordingRoot();
+        if (!RecordingPending.TryGet(root, source, out RecordingManifest? manifest) || manifest is null) {
+            error = "未找到待导出的录像";
+            return false;
+        }
+        if (RecordingPending.IsActive(source)) {
+            error = "录像仍在录制或收尾中";
+            return false;
+        }
+        string output = manifest.Output;
+        if (output.Length == 0) {
+            error = "录像缺少输出位置";
+            return false;
+        }
+        if (TryGetFinalizationProgress(output, out _, out _)) {
+            error = "录像正在导出中";
+            return false;
+        }
+        List<RecordingClip> clips = manifest.Clips is { Length: > 0 } sealedClips
+            ? [.. sealedClips]
+            : manifest.Seconds > 0
+                ? [new RecordingClip(source, 0, manifest.Seconds, "", 0, BgmFollowsVideo: true)]
+                : [];
+        if (clips.Count == 0 || clips.Any(clip => !File.Exists(clip.Source))) {
+            error = "录像源文件不完整";
+            return false;
+        }
+        // A crash-interrupted recording has no edit timeline: it exports as a full-range copy.
+        bool unedited = manifest.Unedited || manifest.Clips is not { Length: > 0 };
+        RecordingFinalizationJob job = new(
+            clips,
+            output,
+            manifest.Automatic ? "自动录像" : "手动录像",
+            manifest.ReconstructBgm,
+            manifest.RemoveFreezeFrames,
+            PreferVideoCopy: unedited
+        );
+        long finalizationId = BeginFinalization([job]);
+        Interlocked.Increment(ref finalizingCount);
+        // A pending export already produced its MP4 even if gameplay SFX were missing;
+        // treating that as success is what lets the user clear the pending item.
+        _ = FinishStoppedRecordingAsync(Task.CompletedTask, RecordingPending.SourceFiles(source),
+            [job], finalizationId, manifest.ExportOptions(), keepSourcesWhenSfxMissing: false);
+        return true;
     }
 
     private static void QueueDeathReplay(NativeRoomRecording recording) {
@@ -1071,30 +1253,40 @@ public static class AutoRecorder {
     private static void FinishStoppedRecording(
         NativeRoomRecording recording,
         Task stop,
-        IReadOnlyList<RecordingFinalizationJob> jobs
+        IReadOnlyList<RecordingFinalizationJob> jobs,
+        RecordingExportOptions? options = null,
+        bool keepSourcesWhenSfxMissing = true
     ) {
         string[] temporaryFiles = [recording.Path, recording.Path + ".sfxchunks", recording.BgmPath,
             recording.MusicEventsPath, recording.SfxEventsPath, recording.CaptureReportPath,
-            recording.FreezeMarkersPath];
+            recording.FreezeMarkersPath,
+            RecordingPending.ManifestPath(recording.Path), RecordingPending.ManifestTempPath(recording.Path)];
         if (jobs.Count == 0) {
+            // Explicit discard: drop the manifest before the capture drains so no
+            // pending row can appear for a recording the user threw away.
+            RecordingPending.Discard(recording.Path);
+            ObserveStopFailure(stop);
             _ = stop.ContinueWith(_ => DeleteTemporaryFiles(temporaryFiles), TaskScheduler.Default);
             return;
         }
 
         long finalizationId = BeginFinalization(jobs);
         Interlocked.Increment(ref finalizingCount);
-        _ = FinishStoppedRecordingAsync(stop, temporaryFiles, jobs, finalizationId);
+        _ = FinishStoppedRecordingAsync(stop, temporaryFiles, jobs, finalizationId, options, keepSourcesWhenSfxMissing);
     }
 
     private static async Task FinishStoppedRecordingAsync(
         Task stop,
         IReadOnlyCollection<string> temporaryFiles,
         IReadOnlyList<RecordingFinalizationJob> jobs,
-        long finalizationId
+        long finalizationId,
+        RecordingExportOptions? options = null,
+        bool keepSourcesWhenSfxMissing = true
     ) {
         bool completed = true;
         try {
             await stop.ConfigureAwait(false);
+            options ??= RecordingExportOptions.FromSettings();
             double totalWeight = jobs.Sum(job => job.Weight);
             double completedWeight = 0d;
             foreach (RecordingFinalizationJob job in jobs) {
@@ -1112,15 +1304,22 @@ public static class AutoRecorder {
                         progress,
                         job.Description
                     ),
-                    preferVideoCopy: job.PreferVideoCopy
+                    preferVideoCopy: job.PreferVideoCopy,
+                    options: options
                 ).ConfigureAwait(false)) {
                     completed = false;
+                    RecordingLibrary.DeleteFinalizerArtifacts(job.Output);
                 } else if (NativeCaptureBridge.LastFinalizeMissingSfx) {
-                    // Keep the source mkv and the event journals: an export without a
-                    // gameplay SFX track can only be repaired from them.
-                    completed = false;
-                    Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
-                        $"Export {Path.GetFileName(job.Output)} has no SFX track; keeping the recording sources for a re-render");
+                    if (keepSourcesWhenSfxMissing) {
+                        // Keep the source mkv and the event journals: an export without a
+                        // gameplay SFX track can only be repaired from them.
+                        completed = false;
+                        Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
+                            $"Export {Path.GetFileName(job.Output)} has no SFX track; keeping the recording sources for a re-render");
+                    } else {
+                        Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
+                            $"Export {Path.GetFileName(job.Output)} has no SFX track; the pending source was released anyway");
+                    }
                 }
                 lock (FinalizationProgressLock) {
                     string path = Path.GetFullPath(job.Output);
@@ -1284,6 +1483,31 @@ public static class AutoRecorder {
                     LogLevel.Warn,
                     "MicroblocksQolUtils/Recorder/Cleanup",
                     $"Cannot delete old recording {file.FullName}: {exception.Message}"
+                );
+            }
+        }
+        return deleted;
+    }
+
+    /// <summary>Un-exported sources are full-size capture files: keep them under their own
+    /// limit (manual and automatic together), oldest first, and never touch one that is
+    /// being exported or belongs to the live capture.</summary>
+    private static int DeleteOldPendingRecordings(string root, int retentionCount) {
+        if (!Directory.Exists(root)) return 0;
+        var pending = RecordingPending.List(root)
+            .Where(entry => !TryGetFinalizationProgress(entry.Manifest.Output, out _, out _))
+            .OrderByDescending(entry => entry.Manifest.CreatedAtUnixMs)
+            .ToArray();
+        int deleted = 0;
+        foreach (PendingRecording entry in pending.Skip(retentionCount)) {
+            try {
+                RecordingPending.Delete(entry.Source);
+                deleted++;
+            } catch (Exception exception) {
+                Logger.Log(
+                    LogLevel.Warn,
+                    "MicroblocksQolUtils/Recorder/Cleanup",
+                    $"Cannot delete old pending recording {entry.Source}: {exception.Message}"
                 );
             }
         }

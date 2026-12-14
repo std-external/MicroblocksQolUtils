@@ -39,7 +39,6 @@ internal sealed class NativeRoomRecording {
         Path = path;
         targetFrameRate = MicroblocksQolUtilsModule.Settings.RecordingFrameRate;
         this.freezeMarkers = freezeMarkers;
-        RecordingRecovery.Register(path);
     }
 
     public double MediaTimeSeconds {
@@ -68,9 +67,10 @@ internal sealed class NativeRoomRecording {
 
     internal void CheckpointRecovery() {
         if (Environment.TickCount64 < nextCheckpoint || !checkpoint.IsCompleted) return;
+        if (!RecordingPending.IsActive(Path)) return;
         nextCheckpoint = Environment.TickCount64 + 1_000;
         double seconds = MediaTimeSeconds;
-        checkpoint = Task.Run(() => RecordingRecovery.Checkpoint(Path, seconds));
+        checkpoint = Task.Run(() => RecordingPending.Checkpoint(Path, seconds));
     }
 
     internal double TimelineTimeSeconds => capture.TimelineTimeSeconds ?? MediaTimeSeconds;
@@ -128,7 +128,7 @@ internal sealed class NativeRoomRecording {
             try {
                 // Read counters after draining, before destroying the native handle.
                 capture.Stop();
-                RecordingRecovery.Checkpoint(Path, MediaTimeSeconds);
+                RecordingPending.Checkpoint(Path, MediaTimeSeconds);
                 var report = new RecordingCaptureReport(targetFrameRate, capture.Statistics,
                     capture.DeliveryStatistics, CaptureSource.DroppedFrames - initialSourcePoolDrops,
                     CaptureSource.DroppedAudioChunks - initialSourceAudioDrops);
@@ -148,7 +148,7 @@ internal sealed class NativeRoomRecording {
                 }
             } finally { capture.Dispose(); }
             }).ConfigureAwait(false);
-            RecordingRecovery.Release(Path);
+            RecordingPending.Release(Path);
         }
     }
 }

@@ -30,40 +30,64 @@ internal static class MusicEventReplayRenderer {
 
     private static List<Row> Read(string path) {
         List<Row> rows = [];
-        bool header = false, complete = false;
+        bool header = false, complete = false, incomplete = false;
         foreach (string line in File.ReadLines(path)) {
-            using JsonDocument document = JsonDocument.Parse(line);
-            JsonElement row = document.RootElement;
-            if (complete) throw new InvalidDataException("Music journal has data after its footer");
-            string? type = row.GetProperty("type").GetString();
-            if (type == "header") {
-                if (header || row.GetProperty("version").GetInt32() != 1)
-                    throw new InvalidDataException("Unsupported music journal header");
-                header = true; continue;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            JsonDocument document;
+            try {
+                document = JsonDocument.Parse(line);
+            } catch (JsonException) {
+                // A crash can leave a partial last line; the prefix is still a usable journal.
+                incomplete = true;
+                break;
             }
-            if (!header) throw new InvalidDataException("Music journal is missing its header");
-            if (type == "end") {
-                if (!row.GetProperty("complete").GetBoolean())
-                    throw new InvalidDataException("Music event capture is incomplete");
-                complete = true; continue;
+            using (document) {
+                JsonElement row = document.RootElement;
+                string? type = row.TryGetProperty("type", out JsonElement kind) ? kind.GetString() : null;
+                if (type == "header") {
+                    if (header || row.GetProperty("version").GetInt32() != 1)
+                        throw new InvalidDataException("Unsupported music journal header");
+                    header = true;
+                    continue;
+                }
+                if (!header) {
+                    incomplete = true;
+                    break;
+                }
+                if (type == "end") {
+                    complete = true;
+                    if (!row.GetProperty("complete").GetBoolean()) incomplete = true;
+                    break;
+                }
+                if (type != "event") {
+                    incomplete = true;
+                    break;
+                }
+                try {
+                    Dictionary<string, float> parameters = [];
+                    if (row.TryGetProperty("parameters", out JsonElement values)
+                        && values.ValueKind == JsonValueKind.Object)
+                        foreach (JsonProperty value in values.EnumerateObject())
+                            if (value.Value.TryGetSingle(out float number)) parameters[value.Name] = number;
+                    rows.Add(new(
+                        row.GetProperty("time_nanos").GetUInt64() / 1_000_000_000d,
+                        row.GetProperty("kind").GetString() ?? "snapshot",
+                        row.GetProperty("track").GetString() ?? "main",
+                        row.GetProperty("event").GetString() ?? "",
+                        row.GetProperty("timeline_milliseconds").GetInt32(),
+                        row.GetProperty("paused").GetBoolean(),
+                        row.GetProperty("playback_state").GetString() ?? "STOPPED",
+                        parameters));
+                } catch (Exception exception) when (exception is InvalidOperationException
+                    or KeyNotFoundException or FormatException or JsonException) {
+                    incomplete = true;
+                    break;
+                }
             }
-            if (type != "event") throw new InvalidDataException("Unknown music journal entry");
-            Dictionary<string, float> parameters = [];
-            if (row.TryGetProperty("parameters", out JsonElement values)
-                && values.ValueKind == JsonValueKind.Object)
-                foreach (JsonProperty value in values.EnumerateObject())
-                    if (value.Value.TryGetSingle(out float number)) parameters[value.Name] = number;
-            rows.Add(new(
-                row.GetProperty("time_nanos").GetUInt64() / 1_000_000_000d,
-                row.GetProperty("kind").GetString() ?? "snapshot",
-                row.GetProperty("track").GetString() ?? "main",
-                row.GetProperty("event").GetString() ?? "",
-                row.GetProperty("timeline_milliseconds").GetInt32(),
-                row.GetProperty("paused").GetBoolean(),
-                row.GetProperty("playback_state").GetString() ?? "STOPPED",
-                parameters));
         }
-        if (!header || !complete) throw new InvalidDataException("Truncated music event capture");
+        if (!header || !complete || incomplete)
+            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/EventReplay",
+                $"Music journal {Path.GetFileName(path)} is incomplete (interrupted capture); replaying {rows.Count} row(s)");
         return rows.OrderBy(row => row.Time).ToList();
     }
 
