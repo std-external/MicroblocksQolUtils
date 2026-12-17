@@ -177,8 +177,7 @@ public static class AutoRecorder {
         On.Celeste.Level.CompleteArea_bool_bool_bool -= CompleteArea;
         On.Celeste.Level.TransitionTo -= LevelTransitionTo;
         On.Celeste.Player.Die -= PlayerDie;
-        if (current is not null) SealCurrentPending();
-        StopAndReset(deleteSource: true);
+        SealPendingAndReset();
     }
 
     public static void Update(Level level) {
@@ -539,8 +538,7 @@ public static class AutoRecorder {
             // Every other exit (save & quit, overworld, PICO8, mod teleports, a crashed
             // level) closes the capture and keeps its source + manifest for a later
             // export from the recording library. Death replays are still discarded.
-            if (current is not null) SealCurrentPending();
-            StopAndReset(deleteSource: true);
+            SealPendingAndReset();
         }
     }
 
@@ -549,21 +547,18 @@ public static class AutoRecorder {
         StopAndReset(deleteSource: true);
     }
 
-    private static void GameExiting() {
-        // Window closed or quit: the process is going away, so finalize the active capture
-        // (mkv trailer + event footers) within a bounded wait and keep it pending.
-        if (current is null && deathReplayCurrent is null) return;
-        WaitBounded(SealCurrentPending(), 2);
-        DiscardActiveDeathReplay();
-    }
+    private static void GameExiting() => SealCapturesForExit(stopSession: false);
 
-    private static void CriticalErrorDetected(global::Celeste.Mod.UI.CriticalErrorHandler handler) {
-        if (current is null) return;
-        // The in-game crash handler keeps the process alive; close the capture now so the
-        // source is safely finalized even if the game never exits cleanly. Stop the
-        // session so the crash overlay does not immediately start a second capture.
+    private static void CriticalErrorDetected(global::Celeste.Mod.UI.CriticalErrorHandler handler) =>
+        SealCapturesForExit(stopSession: true);
+
+    private static void SealCapturesForExit(bool stopSession) {
+        if (current is null && deathReplayCurrent is null) return;
+        // Window close, quit or the in-game crash handler: finalize the active capture
+        // (mkv trailer + event footers) within a bounded wait and keep it pending.
         WaitBounded(SealCurrentPending(), 2);
-        SessionState.Stop();
+        // The crash overlay keeps the process alive and must not restart a second capture.
+        if (stopSession) SessionState.Stop();
         DiscardActiveDeathReplay();
     }
 
@@ -572,8 +567,7 @@ public static class AutoRecorder {
         if (deathReplayCurrent is not { } death) return;
         deathReplayCurrent = null;
         WaitBounded(death.StopAsync(), 1);
-        foreach (string file in RecordingPending.SourceFiles(death.Path))
-            try { File.Delete(file); } catch { }
+        RecordingPending.Delete(death.Path);
     }
 
     private static void WaitBounded(Task? task, double seconds) {
