@@ -125,10 +125,21 @@ internal static class RecordingPending {
 
     internal static bool TryGet(string root, string source, out RecordingManifest? manifest) {
         string key = Path.GetFullPath(source);
+        if (!IsUnderWorking(root, key)) {
+            manifest = null;
+            return false;
+        }
         if (Live.TryGetValue(key, out manifest)) return true;
         if (!TryRead(ManifestPath(key), out manifest)) return false;
         Normalize(root, key, manifest!);
         return true;
+    }
+
+    private static bool IsUnderWorking(string root, string source) {
+        string working = Path.GetFullPath(Path.Combine(root, ".working"))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        return source.StartsWith(working, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Every sealed or crash-interrupted full recording whose source still exists on disk.</summary>

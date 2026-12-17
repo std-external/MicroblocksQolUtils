@@ -795,6 +795,22 @@ foreach (bool save in new[] { false, true }) {
         "teleport did not keep the finished source pending");
     Check(AutoRecorder.IsRecording && NativeRoomRecording.Started.Count == 2, "new area did not start a fresh recording");
 }
+// Pending operations only accept sources under the output root's .working directory.
+{
+    string r = IsolatedRoot("pending-confinement");
+    MicroblocksQolUtilsModule.Settings.RecordingDirectory = r;
+    string outside = Path.Combine(r, "outside.mkv");
+    File.WriteAllText(outside, "mkv");
+    RecordingPending.Register(outside, new RecordingManifest {
+        Kind = "full", Output = Path.Combine(r, "full", "test_chapter", "outside.mp4"),
+        CreatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+    });
+    RecordingPending.Checkpoint(outside, 4);
+    RecordingPending.Release(outside);
+    Check(!AutoRecorder.ExportPending(outside, out _), "export accepted a pending source outside .working");
+    Check(!RecordingLibrary.DeletePending(outside, out _), "delete accepted a pending source outside .working");
+    Check(File.Exists(outside), "rejected pending delete removed its source");
+}
 // Cleanup drops a stale pending source whose export already produced its MP4 and timeline,
 // and an abandoned manifest that can never become an exportable pending row.
 {
