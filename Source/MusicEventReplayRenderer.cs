@@ -17,11 +17,11 @@ internal static class MusicEventReplayRenderer {
     }
 
     internal static bool RenderToSidecar(string journalPath, string sidecarPath,
-        IReadOnlyList<RecordingClip> clips, bool reconstruct) {
+        IReadOnlyList<RecordingClip> clips, bool reconstruct, Action<double>? progress = null) {
         if (clips.Count == 0) return false;
         List<AudioCommand> commands = Plan(journalPath, clips, reconstruct);
         return AudioEventReplayRenderer.RenderCommandsToSidecar(commands, sidecarPath,
-            clips.Sum(clip => clip.DurationSeconds));
+            clips.Sum(clip => clip.DurationSeconds), progress);
     }
 
     internal static List<AudioCommand> Plan(string journalPath,

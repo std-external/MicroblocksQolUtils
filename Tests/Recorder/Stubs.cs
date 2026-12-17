@@ -158,6 +158,6 @@ namespace Celeste.Mod.MicroblocksQolUtils {
         string? Bus = null, AudioInstanceState? State = null, float[]? Attributes = null);
     internal static class AudioEventReplayRenderer {
         public static bool RenderCommandsToSidecar(IReadOnlyList<AudioCommand> commands,
-            string sidecarPath, double durationSeconds) => commands.Count > 0;
+            string sidecarPath, double durationSeconds, Action<double>? progress = null) => commands.Count > 0;
     }
 }
