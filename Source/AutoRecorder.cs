@@ -1297,7 +1297,7 @@ public static class AutoRecorder {
             double completedWeight = 0d;
             foreach (RecordingFinalizationJob job in jobs) {
                 double capturedCompletedWeight = completedWeight;
-                if (!await NativeRecordingFinalizer.FinishAsync(
+                bool finished = await NativeRecordingFinalizer.FinishAsync(
                     job.Clips,
                     job.Output,
                     job.Description,
@@ -1312,20 +1312,23 @@ public static class AutoRecorder {
                     ),
                     preferVideoCopy: job.PreferVideoCopy,
                     options: options
-                ).ConfigureAwait(false)) {
-                    if (job.RecordedAtUnixMs > 0) PreserveRecordedTime(job);
+                ).ConfigureAwait(false);
+                if (!finished) {
                     completed = false;
                     RecordingLibrary.DeleteFinalizerArtifacts(job.Output);
-                } else if (NativeCaptureBridge.LastFinalizeMissingSfx) {
-                    if (keepSourcesWhenSfxMissing) {
-                        // Keep the source mkv and the event journals: an export without a
-                        // gameplay SFX track can only be repaired from them.
-                        completed = false;
-                        Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
-                            $"Export {Path.GetFileName(job.Output)} has no SFX track; keeping the recording sources for a re-render");
-                    } else {
-                        Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
-                            $"Export {Path.GetFileName(job.Output)} has no SFX track; the pending source was released anyway");
+                } else {
+                    if (job.RecordedAtUnixMs > 0) PreserveRecordedTime(job);
+                    if (NativeCaptureBridge.LastFinalizeMissingSfx) {
+                        if (keepSourcesWhenSfxMissing) {
+                            // Keep the source mkv and the event journals: an export without a
+                            // gameplay SFX track can only be repaired from them.
+                            completed = false;
+                            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
+                                $"Export {Path.GetFileName(job.Output)} has no SFX track; keeping the recording sources for a re-render");
+                        } else {
+                            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
+                                $"Export {Path.GetFileName(job.Output)} has no SFX track; the pending source was released anyway");
+                        }
                     }
                 }
                 lock (FinalizationProgressLock) {
@@ -1396,6 +1399,7 @@ public static class AutoRecorder {
 
     private static void PreserveRecordedTime(RecordingFinalizationJob job) {
         try {
+            if (!File.Exists(job.Output)) return;
             DateTime utc = DateTimeOffset.FromUnixTimeMilliseconds(job.RecordedAtUnixMs).UtcDateTime;
             File.SetLastWriteTimeUtc(job.Output, utc);
             string timeline = job.Output + ".timeline.json";

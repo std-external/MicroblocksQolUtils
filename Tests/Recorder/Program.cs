@@ -701,6 +701,35 @@ foreach (bool save in new[] { false, true }) {
         && job.Clips[0].BgmFollowsVideo && job.PreferVideoCopy, "crash export did not rebuild its full range");
     Check(!File.Exists(src) && RecordingPending.List(r).Count == 0, "crash export left the source behind");
 }
+// A successful pending export keeps the recording's original timestamp.
+{
+    string r = IsolatedRoot("pending-timestamp");
+    MicroblocksQolUtilsModule.Settings.RecordingDirectory = r;
+    string folder = Path.Combine(r, ".working", "test_chapter|0");
+    Directory.CreateDirectory(folder);
+    string src = Path.Combine(folder, "full-20250102-030405-678-timestamp.mkv");
+    File.WriteAllText(src, "mkv");
+    long created = new DateTimeOffset(2025, 1, 2, 3, 4, 5, 123, TimeSpan.Zero).ToUnixTimeMilliseconds();
+    string output = Path.Combine(r, "full", "test_chapter", "timestamp.mp4");
+    RecordingPending.Register(src, new RecordingManifest {
+        Kind = "full", Output = output, CreatedAtUnixMs = created
+    });
+    RecordingPending.Seal(src, [new RecordingClip(src, 0, 3, "", 0, BgmFollowsVideo: true)], output,
+        false, false, false, RecordingExportOptions.FromSettings());
+    RecordingPending.Release(src);
+    NativeRecordingFinalizer.CreateOutput = true;
+    try {
+        Check(RecordingLibrary.ExportPending(src, out string timestampError),
+            "timestamp export did not start: " + timestampError);
+        WaitFinalizing();
+        Check(File.Exists(output)
+            && File.GetLastWriteTimeUtc(output) == DateTimeOffset.FromUnixTimeMilliseconds(created).UtcDateTime,
+            "successful export lost its recorded timestamp");
+        Check(!File.Exists(src), "timestamp export left its source behind");
+    } finally {
+        NativeRecordingFinalizer.CreateOutput = false;
+    }
+}
 // A version-1 manifest from an older build still lists as a recovered pending row.
 {
     string r = IsolatedRoot("legacy-recover");

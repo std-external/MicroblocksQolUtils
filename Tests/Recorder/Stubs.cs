@@ -142,9 +142,10 @@ namespace Celeste.Mod.MicroblocksQolUtils {
     internal static class NativeRecordingFinalizer {
           internal record Job(IReadOnlyList<RecordingClip> Clips,string Output,string Description,bool PreferVideoCopy,RecordingExportOptions? Options=null);
         internal static List<Job> Jobs=[];
-        internal static bool FailNext;
+        internal static bool FailNext, CreateOutput;
         internal static Task<bool> FinishAsync(IReadOnlyList<RecordingClip> clips,string output,string description,bool bgm,bool freeze,Action<double> progress,bool preferVideoCopy=false,RecordingExportOptions? options=null) {
               if (FailNext) { FailNext=false; progress(0); return Task.FromResult(false); }
+              if (CreateOutput) { Directory.CreateDirectory(Path.GetDirectoryName(output)!); File.WriteAllText(output, "mp4"); }
               Jobs.Add(new(clips,output,description,preferVideoCopy,options)); progress(1); return Task.FromResult(true);
         }
     }
