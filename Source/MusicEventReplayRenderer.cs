@@ -30,19 +30,11 @@ internal static class MusicEventReplayRenderer {
 
     private static List<Row> Read(string path) {
         List<Row> rows = [];
-        bool header = false, complete = false, incomplete = false;
-        foreach (string line in File.ReadLines(path)) {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            JsonDocument document;
-            try {
-                document = JsonDocument.Parse(line);
-            } catch (JsonException) {
-                // A crash can leave a partial last line; the prefix is still a usable journal.
-                incomplete = true;
-                break;
-            }
-            using (document) {
-                JsonElement row = document.RootElement;
+        bool header = false, complete = false;
+        using (JournalLineReader reader = new(path)) {
+            while (reader.TryNext(out JsonDocument? document)) {
+                using JsonDocument json = document!;
+                JsonElement row = json.RootElement;
                 string? type = row.TryGetProperty("type", out JsonElement kind) ? kind.GetString() : null;
                 if (type == "header") {
                     if (header || row.GetProperty("version").GetInt32() != 1)
@@ -51,16 +43,16 @@ internal static class MusicEventReplayRenderer {
                     continue;
                 }
                 if (!header) {
-                    incomplete = true;
+                    reader.MarkIncomplete();
                     break;
                 }
                 if (type == "end") {
                     complete = true;
-                    if (!row.GetProperty("complete").GetBoolean()) incomplete = true;
+                    if (!row.GetProperty("complete").GetBoolean()) reader.MarkIncomplete();
                     break;
                 }
                 if (type != "event") {
-                    incomplete = true;
+                    reader.MarkIncomplete();
                     break;
                 }
                 try {
@@ -80,14 +72,14 @@ internal static class MusicEventReplayRenderer {
                         parameters));
                 } catch (Exception exception) when (exception is InvalidOperationException
                     or KeyNotFoundException or FormatException or JsonException) {
-                    incomplete = true;
+                    reader.MarkIncomplete();
                     break;
                 }
             }
+            if (!header || !complete || reader.Incomplete)
+                Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/EventReplay",
+                    $"Music journal {Path.GetFileName(path)} is incomplete (interrupted capture); replaying {rows.Count} row(s)");
         }
-        if (!header || !complete || incomplete)
-            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/EventReplay",
-                $"Music journal {Path.GetFileName(path)} is incomplete (interrupted capture); replaying {rows.Count} row(s)");
         return rows.OrderBy(row => row.Time).ToList();
     }
 

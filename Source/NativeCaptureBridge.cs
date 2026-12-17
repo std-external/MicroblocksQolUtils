@@ -185,7 +185,7 @@ public static class NativeCaptureBridge {
     }
 
     private sealed class FinalizeProgressContext {
-        private readonly Action<double>? callback;
+        private readonly Action<double> callback;
         private readonly double audioShare;
         private bool audioActive;
 
@@ -196,14 +196,14 @@ public static class NativeCaptureBridge {
         }
 
         internal void Audio(double value) {
-            if (!audioActive || callback is null) return;
+            if (!audioActive) return;
             callback(Math.Clamp(value, 0d, 1d) * audioShare);
         }
 
         internal void EndAudio() => audioActive = false;
 
         internal void Native(double value) {
-            if (callback is null || audioActive) return;
+            if (audioActive) return;
             callback(audioShare + Math.Clamp(value, 0d, 1d) * (1d - audioShare));
         }
     }
@@ -300,6 +300,7 @@ public static class NativeCaptureBridge {
             if (context != IntPtr.Zero && GCHandle.FromIntPtr(context).Target is SfxRenderContext renderContext) {
                 renderContext.Error = exception;
                 renderContext.SfxMissing = true;
+                renderContext.EndAudio();
             }
             Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/EventReplay");
             return 1;

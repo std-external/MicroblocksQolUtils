@@ -9,19 +9,12 @@ internal sealed record AudioEventSource(ulong OriginNanos, IReadOnlyList<AudioCo
     /// be recoverable from a source that never got to stop cleanly.</summary>
     internal static AudioEventSource Read(string path) {
         ulong? origin = null;
-        bool header = false, footer = false, incomplete = false;
+        bool header = false, footer = false;
         long sequence = 0;
         List<AudioCommand> commands = [];
-        foreach (string line in File.ReadLines(path)) {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            JsonDocument json;
-            try {
-                json = JsonDocument.Parse(line);
-            } catch (JsonException) {
-                incomplete = true;
-                break;
-            }
-            using (json) {
+        using (JournalLineReader reader = new(path)) {
+            while (reader.TryNext(out JsonDocument? document)) {
+                using JsonDocument json = document!;
                 var row = json.RootElement;
                 string? type = row.TryGetProperty("type", out JsonElement kind) ? kind.GetString() : null;
                 if (type == "header") {
@@ -31,7 +24,7 @@ internal sealed record AudioEventSource(ulong OriginNanos, IReadOnlyList<AudioCo
                     continue;
                 }
                 if (!header) {
-                    incomplete = true;
+                    reader.MarkIncomplete();
                     break;
                 }
                 if (type == "origin") {
@@ -42,11 +35,11 @@ internal sealed record AudioEventSource(ulong OriginNanos, IReadOnlyList<AudioCo
                 if (type == "footer") {
                     footer = true;
                     if (!row.GetProperty("complete").GetBoolean() || row.GetProperty("events").GetInt64() != sequence)
-                        incomplete = true;
+                        reader.MarkIncomplete();
                     break;
                 }
                 if (type != "event") {
-                    incomplete = true;
+                    reader.MarkIncomplete();
                     break;
                 }
                 try {
@@ -66,14 +59,14 @@ internal sealed record AudioEventSource(ulong OriginNanos, IReadOnlyList<AudioCo
                 } catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException
                     or KeyNotFoundException or FormatException or JsonException) {
                     // A crash can truncate the tail of the last command; keep the prefix.
-                    incomplete = true;
+                    reader.MarkIncomplete();
                     break;
                 }
             }
+            if (!header || !footer || reader.Incomplete || origin is null)
+                Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/EventReplay",
+                    $"SFX journal {Path.GetFileName(path)} is incomplete (interrupted capture); replaying {commands.Count} command(s)");
         }
-        if (!header || !footer || incomplete || origin is null)
-            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/EventReplay",
-                $"SFX journal {Path.GetFileName(path)} is incomplete (interrupted capture); replaying {commands.Count} command(s)");
         return new(origin ?? 0, commands);
     }
 }
