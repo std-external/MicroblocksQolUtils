@@ -590,29 +590,12 @@ public static class AutoRecorder {
         NativeRoomRecording? recording = current;
         if (recording is null) return null;
         ResolvePendingDeathBranch();
-        List<RecordingClip> clips = CaptureCurrentClips(recording);
-        QolSettings settings = MicroblocksQolUtilsModule.Settings;
-        bool unedited = !settings.RecordingEditingEnabled;
-        if (unedited) {
-            clips = recording.TimelineTimeSeconds > 0
-                ? [new(recording.Path, 0, recording.TimelineTimeSeconds, "", 0, BgmFollowsVideo: true)]
-                : [];
-        }
-        if (clips.Count == 0) {
+        if (SealRecordingManifest(recording, CaptureCurrentClips(recording)) is null) {
             DiscardCurrentRecording();
             return null;
         }
         current = null;
         branchActive = false;
-        RecordingPending.Seal(
-            recording.Path,
-            clips,
-            RecordingPending.OutputFor(recording.Path) ?? NewRecordingOutput(SessionState.Automatic),
-            unedited,
-            !unedited && reconstructBgm,
-            !unedited && settings.RecordingRemoveFreezeFrames,
-            RecordingExportOptions.FromSettings()
-        );
         Task stop = recording.StopAsync();
         ObserveStopFailure(stop);
         // The manifest becomes visible to the pending scan once the drain releases it;
@@ -621,6 +604,28 @@ public static class AutoRecorder {
             TaskContinuationOptions.None, TaskScheduler.Default);
         ResetFullRecordingState();
         return stop;
+    }
+
+    private static SealedPendingPlan? SealRecordingManifest(
+        NativeRoomRecording recording,
+        List<RecordingClip> clips
+    ) {
+        QolSettings settings = MicroblocksQolUtilsModule.Settings;
+        bool unedited = !settings.RecordingEditingEnabled;
+        if (unedited) {
+            clips = recording.TimelineTimeSeconds > 0
+                ? [new(recording.Path, 0, recording.TimelineTimeSeconds, "", 0, BgmFollowsVideo: true)]
+                : [];
+        }
+        if (clips.Count == 0) return null;
+        bool reconstructJob = !unedited && reconstructBgm;
+        bool freezeJob = !unedited && settings.RecordingRemoveFreezeFrames;
+        RecordingExportOptions options = RecordingExportOptions.FromSettings();
+        string output = RecordingPending.OutputFor(recording.Path) ?? NewRecordingOutput(SessionState.Automatic);
+        // Seal before stopping: even if the export (or this stop) crashes, the
+        // manifest already holds the complete timeline for a retry from the library.
+        RecordingPending.Seal(recording.Path, clips, output, unedited, reconstructJob, freezeJob, options);
+        return new SealedPendingPlan(clips, output, unedited, reconstructJob, freezeJob, options);
     }
 
     private static void ObserveStopFailure(Task stop) {
@@ -924,28 +929,19 @@ public static class AutoRecorder {
             RecordingClip? finalClip = CurrentClip(recording.TimelineTimeSeconds);
             if (finalClip is not null) clips.Add(finalClip);
         }
-        QolSettings settings = MicroblocksQolUtilsModule.Settings;
-        bool unedited = !settings.RecordingEditingEnabled;
-        if (unedited) clips = [new(recording.Path, 0, recording.TimelineTimeSeconds, "", 0, BgmFollowsVideo: true)];
+        SealedPendingPlan? plan = SealRecordingManifest(recording, clips);
         long recordedAtUnixMs = RecordingPending.CreatedAtUnixMs(recording.Path);
         if (recordedAtUnixMs <= 0) recordedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         current = null;
-        bool reconstructJob = !unedited && reconstructBgm;
-        bool freezeJob = !unedited && settings.RecordingRemoveFreezeFrames;
-        RecordingExportOptions options = RecordingExportOptions.FromSettings();
         List<RecordingFinalizationJob> jobs = [];
-        if (clips.Count > 0) {
-            string output = RecordingPending.OutputFor(recording.Path) ?? NewRecordingOutput(SessionState.Automatic);
-            // Seal before stopping: even if the export (or this stop) crashes, the
-            // manifest already holds the complete timeline for a retry from the library.
-            RecordingPending.Seal(recording.Path, clips, output, unedited, reconstructJob, freezeJob, options);
-            lastOutput = output;
-            jobs.Insert(0, new RecordingFinalizationJob(clips, output,
-                SessionState.Automatic ? "自动录像" : "手动录像", reconstructJob, freezeJob,
-                PreferVideoCopy: unedited, RecordedAtUnixMs: recordedAtUnixMs));
+        if (plan is not null) {
+            lastOutput = plan.Output;
+            jobs.Insert(0, new RecordingFinalizationJob(plan.Clips, plan.Output,
+                SessionState.Automatic ? "自动录像" : "手动录像", plan.ReconstructBgm, plan.RemoveFreezeFrames,
+                PreferVideoCopy: plan.Unedited, RecordedAtUnixMs: recordedAtUnixMs));
         }
         Task stop = recording.StopAsync();
-        FinishStoppedRecording(recording, stop, jobs, options);
+        FinishStoppedRecording(recording, stop, jobs, plan?.Options);
         ResetFullRecordingState();
     }
 
@@ -1560,6 +1556,15 @@ public static class AutoRecorder {
     }
 
     private sealed record PendingRecordingStop(Level? Level, bool Save);
+
+    private sealed record SealedPendingPlan(
+        List<RecordingClip> Clips,
+        string Output,
+        bool Unedited,
+        bool ReconstructBgm,
+        bool RemoveFreezeFrames,
+        RecordingExportOptions Options
+    );
 
     private sealed record PendingDeathReplay(
         IReadOnlyList<RecordingClip> Clips,
