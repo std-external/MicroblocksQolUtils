@@ -643,7 +643,7 @@ foreach (bool completed in new[] { false, true }) {
         Check(scan.Count == 1 && scan[0].Pending && !scan[0].Recovered
             && scan[0].Kind == RecordingLibraryKind.Automatic && scan[0].Source == sourcePath
             && scan[0].Path == Path.GetFullPath(manifest.Output), "library did not list the pending row");
-        Check(RecordingLibrary.ExportPending(scan[0].Source, out string exportError),
+        Check(AutoRecorder.ExportPending(scan[0].Source, out string exportError),
             "pending export did not start: " + exportError);
         WaitFinalizing();
         var job = NativeRecordingFinalizer.Jobs.Single();
@@ -683,7 +683,7 @@ foreach (bool save in new[] { false, true }) {
     string src = Path.Combine(folder, "full-20260101-000000-000-crash.mkv");
     File.WriteAllText(src, "mkv");
     RecordingPending.Register(src, new RecordingManifest {
-        Kind = "full", AreaSid = "test_chapter", Output = Path.Combine(r, "full", "test_chapter", "out.mp4"),
+        Kind = "full", Output = Path.Combine(r, "full", "test_chapter", "out.mp4"),
         CreatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
     });
     RecordingPending.Checkpoint(src, 5);
@@ -694,7 +694,7 @@ foreach (bool save in new[] { false, true }) {
     var scan = RecordingLibrary.Scan();
     Check(scan.Count == 1 && scan[0].Pending && scan[0].Recovered, "crash row was not marked recovered");
     int before = NativeRecordingFinalizer.Jobs.Count;
-    Check(RecordingLibrary.ExportPending(src, out string crashError), "crash export did not start: " + crashError);
+    Check(AutoRecorder.ExportPending(src, out string crashError), "crash export did not start: " + crashError);
     WaitFinalizing();
     var job = NativeRecordingFinalizer.Jobs[before];
     Check(job.Clips.Count == 1 && Math.Abs(job.Clips[0].DurationSeconds - 5) < 0.001
@@ -719,7 +719,7 @@ foreach (bool save in new[] { false, true }) {
     RecordingPending.Release(src);
     NativeRecordingFinalizer.CreateOutput = true;
     try {
-        Check(RecordingLibrary.ExportPending(src, out string timestampError),
+        Check(AutoRecorder.ExportPending(src, out string timestampError),
             "timestamp export did not start: " + timestampError);
         WaitFinalizing();
         Check(File.Exists(output)
@@ -837,12 +837,12 @@ foreach (bool save in new[] { false, true }) {
     Everest.Events.Level.End(l, new Scene());
     Check(RecordingLibrary.Scan().Count(entry => entry.Pending) == 1, "retry setup missing pending row");
     NativeRecordingFinalizer.FailNext = true;
-    Check(RecordingLibrary.ExportPending(sourcePath, out string failError), "failed export did not start: " + failError);
+    Check(AutoRecorder.ExportPending(sourcePath, out string failError), "failed export did not start: " + failError);
     WaitFinalizing();
     var afterFail = RecordingLibrary.Scan();
     Check(afterFail.Count == 1 && afterFail[0].Pending && !afterFail[0].Recovered && File.Exists(sourcePath),
         "failed export did not keep a retryable pending row");
-    Check(RecordingLibrary.ExportPending(sourcePath, out string retryError), "retry export did not start: " + retryError);
+    Check(AutoRecorder.ExportPending(sourcePath, out string retryError), "retry export did not start: " + retryError);
     WaitFinalizing();
     Check(RecordingPending.List(r).Count == 0 && !File.Exists(sourcePath), "retry export left the source behind");
 }
@@ -862,7 +862,7 @@ foreach (bool save in new[] { false, true }) {
         File.WriteAllText(src, "mkv");
         string output = Path.Combine(dir, "auto", "test_chapter", $"old-{index}.mp4");
         RecordingPending.Register(src, new RecordingManifest {
-            Kind = kind, AreaSid = "test_chapter", Output = output,
+            Kind = kind, Output = output,
             CreatedAtUnixMs = new DateTimeOffset(createdUtc).ToUnixTimeMilliseconds()
         });
         RecordingPending.Seal(src, [new RecordingClip(src, 0, 3, "", 0, BgmFollowsVideo: true)], output,

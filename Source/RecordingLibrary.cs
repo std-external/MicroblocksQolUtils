@@ -129,9 +129,6 @@ internal static class RecordingLibrary {
         }
     }
 
-    public static bool ExportPending(string source, out string error) =>
-        AutoRecorder.ExportPending(source, out error);
-
     public static bool DeleteRecording(string path, out string error) {
         try {
             if (AutoRecorder.TryGetFinalizationProgress(path, out _, out _)) {

@@ -338,8 +338,7 @@ public static class AutoRecorder {
         int autoRetentionCount = Math.Max(0, settings.AutoRecordingRetentionCount);
         int deathRetentionCount = Math.Max(0, settings.DeathReplayRetentionCount);
         int pendingRetentionCount = Math.Max(0, settings.PendingRecordingRetentionCount);
-        bool limitsEnabled = fullRetentionCount > 0 || autoRetentionCount > 0 || deathRetentionCount > 0
-            || pendingRetentionCount > 0;
+        bool limitsEnabled = HasRetentionLimits(settings);
         if (Interlocked.Exchange(ref cleanupRunning, 1) != 0) return;
         lastCleanupStatus = "清理中";
         _ = Task.Run(() => {
@@ -358,9 +357,9 @@ public static class AutoRecorder {
                 if (pendingRetentionCount > 0) {
                     deleted += DeleteOldPendingRecordings(root, pendingRetentionCount);
                 }
-                lastCleanupStatus = !limitsEnabled
-                    ? deleted == 0 ? "未启用保留上限" : $"已清理 {deleted} 个"
-                    : deleted == 0 ? "无需清理" : $"已清理 {deleted} 个";
+                lastCleanupStatus = deleted > 0
+                    ? $"已清理 {deleted} 个"
+                    : limitsEnabled ? "无需清理" : "未启用保留上限";
             } catch (Exception exception) {
                 lastCleanupStatus = "清理失败";
                 Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/Cleanup");
@@ -369,6 +368,10 @@ public static class AutoRecorder {
             }
         });
     }
+
+    internal static bool HasRetentionLimits(QolSettings settings) =>
+        settings.RecordingRetentionCount > 0 || settings.AutoRecordingRetentionCount > 0
+        || settings.DeathReplayRetentionCount > 0 || settings.PendingRecordingRetentionCount > 0;
 
     public static RecordingTimelineSnapshot? CaptureTimeline(Level level) {
         NativeRoomRecording? recording = current;
@@ -944,7 +947,6 @@ public static class AutoRecorder {
         return new RecordingManifest {
             Version = 2,
             Kind = SessionState.Automatic ? "auto" : "full",
-            AreaSid = areaSid,
             Output = NewRecordingOutput(SessionState.Automatic),
             CreatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             Seconds = 0,

@@ -13,7 +13,6 @@ internal sealed class RecordingManifest {
     public double Seconds { get; set; }
     /// <summary>"auto" for automatic recordings, "full" for manual ones.</summary>
     public string Kind { get; set; } = "full";
-    public string AreaSid { get; set; } = "";
     /// <summary>Destination MP4. Stable across retries, so an export interrupted after the
     /// MP4 was written stays idempotent.</summary>
     public string Output { get; set; } = "";
@@ -69,11 +68,14 @@ internal static class RecordingPending {
         lock (manifest) Write(key, manifest);
     }
 
+    private static bool TryGetLive(string source, out RecordingManifest? manifest) =>
+        Live.TryGetValue(Path.GetFullPath(source), out manifest);
+
     internal static string? OutputFor(string source) =>
-        Live.TryGetValue(Path.GetFullPath(source), out RecordingManifest? manifest) ? manifest.Output : null;
+        TryGetLive(source, out RecordingManifest? manifest) ? manifest!.Output : null;
 
     internal static long CreatedAtUnixMs(string source) =>
-        Live.TryGetValue(Path.GetFullPath(source), out RecordingManifest? manifest) ? manifest.CreatedAtUnixMs : 0;
+        TryGetLive(source, out RecordingManifest? manifest) ? manifest!.CreatedAtUnixMs : 0;
 
     /// <summary>Refresh the recoverable position. Called once per second while the source runs.</summary>
     internal static void Checkpoint(string source, double seconds) {

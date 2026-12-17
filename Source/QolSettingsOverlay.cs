@@ -1005,7 +1005,7 @@ internal sealed class QolSettingsOverlay : Entity, IMaterialAcrylicPage {
 
     private void ActivateRecordingFile(RecordingLibraryEntry file) {
         if (file.Pending) {
-            if (RecordingLibrary.ExportPending(file.Source, out string exportError)) {
+            if (AutoRecorder.ExportPending(file.Source, out string exportError)) {
                 ShowRecordingNotice($"已开始导出 {file.FileName}");
                 RefreshRecordingFiles();
                 Audio.Play("event:/ui/main/button_select");
@@ -1787,9 +1787,7 @@ internal sealed class QolSettingsOverlay : Entity, IMaterialAcrylicPage {
                 value => settings.PendingRecordingRetentionCount = value,
                 0, 500, 5, value => value == 0 ? "不限" : $"{value} 个"),
             Action("立即清理旧录像", "清理", AutoRecorder.CleanupRecordings,
-                () => (settings.RecordingRetentionCount > 0 || settings.AutoRecordingRetentionCount > 0
-                    || settings.DeathReplayRetentionCount > 0 || settings.PendingRecordingRetentionCount > 0)
-                    && !AutoRecorder.IsCleaning),
+                () => AutoRecorder.HasRetentionLimits(settings) && !AutoRecorder.IsCleaning),
             Text("输出根目录", () => settings.RecordingDirectory, value => settings.RecordingDirectory = value, "留空使用默认目录", 240));
         Group(RecorderSettingsSection.Controls,
             Action("键盘快捷键", "使用 Everest 设置", () => OpenBindingConfig(controller: false)),
