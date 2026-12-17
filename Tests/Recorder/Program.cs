@@ -795,6 +795,37 @@ foreach (bool save in new[] { false, true }) {
         "teleport did not keep the finished source pending");
     Check(AutoRecorder.IsRecording && NativeRoomRecording.Started.Count == 2, "new area did not start a fresh recording");
 }
+// Cleanup drops a stale pending source whose export already produced its MP4 and timeline,
+// and an abandoned manifest that can never become an exportable pending row.
+{
+    string r = IsolatedRoot("stale-pending");
+    MicroblocksQolUtilsModule.Settings.RecordingDirectory = r;
+    string folder = Path.Combine(r, ".working", "test_chapter|0");
+    Directory.CreateDirectory(folder);
+    string src = Path.Combine(folder, "full-stale.mkv");
+    File.WriteAllText(src, "mkv");
+    string output = Path.Combine(r, "full", "test_chapter", "stale.mp4");
+    Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+    File.WriteAllText(output, "mp4");
+    File.WriteAllText(output + ".timeline.json", "{}");
+    RecordingPending.Register(src, new RecordingManifest {
+        Kind = "full", Output = output, CreatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+    });
+    RecordingPending.Seal(src, [new RecordingClip(src, 0, 3, "", 0, BgmFollowsVideo: true)], output,
+        false, false, false, RecordingExportOptions.FromSettings());
+    RecordingPending.Release(src);
+    string orphan = Path.Combine(folder, "full-zero.mkv");
+    File.WriteAllText(orphan, "mkv");
+    string orphanManifest = RecordingPending.ManifestPath(orphan);
+    File.WriteAllText(orphanManifest, "{\"Version\":2,\"Seconds\":0}");
+    File.SetLastWriteTimeUtc(orphan, DateTime.UtcNow.AddHours(-2));
+    File.SetLastWriteTimeUtc(orphanManifest, DateTime.UtcNow.AddHours(-2));
+    Check(RecordingLibrary.Scan().Count(entry => entry.Pending) == 0, "completed output listed a stale pending row");
+    AutoRecorder.CleanupRecordings();
+    for (int i = 0; i < 400 && AutoRecorder.IsCleaning; i++) Thread.Sleep(10);
+    Check(!File.Exists(src) && !File.Exists(orphan) && RecordingPending.List(r).Count == 0,
+        "cleanup kept a stale or unexportable pending source");
+}
 // A failed export keeps the source and its manifest, so the library can retry it.
 {
     string r = IsolatedRoot("export-retry");

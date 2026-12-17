@@ -73,12 +73,6 @@ internal static class RecordingLibrary {
                 if (manifest.Output.Length == 0) continue;
                 string output = Path.GetFullPath(manifest.Output);
                 if (!IsSafeRecording(output) || entries.ContainsKey(output)) continue;
-                if (File.Exists(output) && File.Exists(output + ".timeline.json")) {
-                    // The export finished but the source cleanup did not run (process died
-                    // in between); the MP4 already owns this row, so drop the stale source.
-                    RecordingPending.Delete(pending.Source);
-                    continue;
-                }
                 FileInfo source = new(pending.Source);
                 entries[output] = new RecordingLibraryEntry(
                     output,
@@ -224,9 +218,16 @@ internal static class RecordingLibrary {
                 }
                 foreach (var (source, files) in groups) {
                     if (RecordingPending.IsActive(source)) continue;
-                    // A source without a manifest is a death replay (or a recording that
-                    // never registered); a manifest without its source can never export.
-                    if (File.Exists(source) && File.Exists(RecordingPending.ManifestPath(source))) continue;
+                    bool completedStale = false;
+                    if (File.Exists(source) && File.Exists(RecordingPending.ManifestPath(source))) {
+                        RecordingPending.TryGet(root, source, out RecordingManifest? manifest);
+                        if (manifest is not null) {
+                            bool exportable = manifest.Clips is { Length: > 0 } || manifest.Seconds > 0;
+                            completedStale = manifest.Output.Length > 0 && File.Exists(manifest.Output)
+                                && File.Exists(manifest.Output + ".timeline.json");
+                            if (exportable && !completedStale) continue;
+                        }
+                    }
                     DateTime newest = DateTime.MinValue;
                     foreach (string file in files) {
                         try {
@@ -234,7 +235,9 @@ internal static class RecordingLibrary {
                             if (stamp > newest) newest = stamp;
                         } catch { }
                     }
-                    if (newest == DateTime.MinValue || now - newest < OrphanAge) continue;
+                    // An export that already produced its MP4 and timeline can drop its source
+                    // immediately; corrupt or zero-progress manifests only once abandoned.
+                    if (!completedStale && (newest == DateTime.MinValue || now - newest < OrphanAge)) continue;
                     foreach (string file in files) {
                         try { File.Delete(file); deleted++; } catch { }
                     }
