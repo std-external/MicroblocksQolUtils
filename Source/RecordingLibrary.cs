@@ -28,6 +28,9 @@ internal static class RecordingLibrary {
     // still starting up must never lose its scratch files.
     private static readonly TimeSpan WorkingArtifactAge = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan OrphanAge = TimeSpan.FromHours(1);
+    private static readonly string[] WorkingOutputSuffixes = [
+        ".working.mp4", ".working.video.mp4", ".working.audio.m4a", ".working.mix.f32"
+    ];
 
     public static IReadOnlyList<RecordingLibraryEntry> Scan() {
         string root = AutoRecorder.RecordingRoot;
@@ -180,11 +183,8 @@ internal static class RecordingLibrary {
     internal static void DeleteFinalizerArtifacts(string output) {
         string directory = Path.GetDirectoryName(output) ?? "";
         string stem = Path.GetFileNameWithoutExtension(output);
-        foreach (string name in new[] {
-                     $"{stem}.working.mp4", $"{stem}.working.video.mp4",
-                     $"{stem}.working.audio.m4a", $"{stem}.working.mix.f32"
-                 }) {
-            try { File.Delete(Path.Combine(directory, name)); } catch { }
+        foreach (string suffix in WorkingOutputSuffixes) {
+            try { File.Delete(Path.Combine(directory, stem + suffix)); } catch { }
         }
     }
 
@@ -249,27 +249,18 @@ internal static class RecordingLibrary {
         return deleted;
     }
 
-    private static string? OutputForArtifact(string path) {
-        foreach (string suffix in new[] { ".working.video.mp4", ".working.audio.m4a", ".working.mix.f32", ".working.mp4" }) {
-            if (path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                return path[..^suffix.Length] + ".mp4";
-        }
-        return null;
-    }
+    private static string? OutputForArtifact(string path) =>
+        MatchSuffix(path, WorkingOutputSuffixes) is { } suffix ? path[..^suffix.Length] + ".mp4" : null;
 
     private static string? SourceOfWorkingFile(string path) {
-        const string manifestSuffix = ".recovery.json";
-        if (path.EndsWith(manifestSuffix + ".new", StringComparison.OrdinalIgnoreCase))
-            return path[..^(manifestSuffix.Length + ".new".Length)];
-        if (path.EndsWith(manifestSuffix, StringComparison.OrdinalIgnoreCase))
-            return path[..^manifestSuffix.Length];
         if (path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) return path;
-        foreach (string suffix in new[] {
-                     ".sfxchunks", ".bgmchunks", ".sfxevents", ".music.jsonl", ".capture.json",
-                     RecordingFreezeMarkers.Extension
-                 }) {
-            if (path.EndsWith(".mkv" + suffix, StringComparison.OrdinalIgnoreCase)) return path[..^suffix.Length];
-        }
+        return MatchSuffix(path, RecordingPending.SidecarSuffixes) is { } suffix
+            ? path[..^suffix.Length] : null;
+    }
+
+    private static string? MatchSuffix(string value, string[] suffixes) {
+        foreach (string suffix in suffixes)
+            if (value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return suffix;
         return null;
     }
 
@@ -292,8 +283,7 @@ internal static class RecordingLibrary {
     private static bool IsWorkingFile(string root, string path) {
         string name = Path.GetFileName(path);
         return IsUnderDirectory(path, Path.Combine(root, ".working"))
-            || name.EndsWith(".working.video.mp4", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".working.mp4", StringComparison.OrdinalIgnoreCase);
+            || MatchSuffix(name, WorkingOutputSuffixes) is not null;
     }
 
     internal static RecordingLibraryKind KindOf(string root, string path) {

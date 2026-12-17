@@ -52,7 +52,13 @@ internal static class RecordingPending {
     private static readonly ConcurrentDictionary<string, RecordingManifest> Live = new(StringComparer.OrdinalIgnoreCase);
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
-    internal static string ManifestPath(string source) => source + ".recovery.json";
+    internal const string ManifestExtension = ".recovery.json";
+    internal static readonly string[] SidecarSuffixes = [
+        ".sfxchunks", ".bgmchunks", ".sfxevents", ".music.jsonl", ".capture.json",
+        RecordingFreezeMarkers.Extension, ManifestExtension, ManifestExtension + ".new"
+    ];
+
+    internal static string ManifestPath(string source) => source + ManifestExtension;
     internal static string ManifestTempPath(string source) => ManifestPath(source) + ".new";
     internal static bool IsActive(string source) => Live.ContainsKey(Path.GetFullPath(source));
 
@@ -129,8 +135,8 @@ internal static class RecordingPending {
         string working = Path.Combine(root, ".working");
         if (!Directory.Exists(working)) return result;
         try {
-            foreach (string path in Directory.EnumerateFiles(working, "*.mkv.recovery.json", SearchOption.AllDirectories)) {
-                string source = Path.GetFullPath(path[..^".recovery.json".Length]);
+            foreach (string path in Directory.EnumerateFiles(working, "*.mkv" + ManifestExtension, SearchOption.AllDirectories)) {
+                string source = Path.GetFullPath(path[..^ManifestExtension.Length]);
                 if (Live.ContainsKey(source) || !File.Exists(source)) continue;
                 if (!TryRead(path, out RecordingManifest? manifest) || manifest is null) continue;
                 Normalize(root, source, manifest);
@@ -150,11 +156,8 @@ internal static class RecordingPending {
             try { File.Delete(file); } catch { }
     }
 
-    internal static string[] SourceFiles(string source) => [
-        source, source + ".sfxchunks", source + ".bgmchunks", source + ".sfxevents",
-        source + ".music.jsonl", source + ".capture.json", source + RecordingFreezeMarkers.Extension,
-        ManifestPath(source), ManifestTempPath(source)
-    ];
+    internal static string[] SourceFiles(string source) =>
+        [source, .. SidecarSuffixes.Select(suffix => source + suffix)];
 
     private static void Normalize(string root, string source, RecordingManifest manifest) {
         if (manifest.Output.Length == 0)

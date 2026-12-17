@@ -15,11 +15,7 @@ internal sealed class NativeRoomRecording {
 
     public string Path { get; }
     public long RecordedAtUnixMs { get; }
-    public string BgmPath => Path + ".bgmchunks";
-    public string MusicEventsPath => Path + ".music.jsonl";
-    public string SfxEventsPath => Path + ".sfxevents";
     public string CaptureReportPath => Path + ".capture.json";
-    public string FreezeMarkersPath => RecordingFreezeMarkers.PathFor(Path);
     public bool HasAudioTap => capture.HasAudioTap;
 
     public CaptureStatistics Statistics {

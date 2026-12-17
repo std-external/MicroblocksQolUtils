@@ -1263,10 +1263,7 @@ public static class AutoRecorder {
         RecordingExportOptions? options = null,
         bool keepSourcesWhenSfxMissing = true
     ) {
-        string[] temporaryFiles = [recording.Path, recording.Path + ".sfxchunks", recording.BgmPath,
-            recording.MusicEventsPath, recording.SfxEventsPath, recording.CaptureReportPath,
-            recording.FreezeMarkersPath,
-            RecordingPending.ManifestPath(recording.Path), RecordingPending.ManifestTempPath(recording.Path)];
+        string[] temporaryFiles = RecordingPending.SourceFiles(recording.Path);
         if (jobs.Count == 0) {
             // Explicit discard: drop the manifest before the capture drains so no
             // pending row can appear for a recording the user threw away.
