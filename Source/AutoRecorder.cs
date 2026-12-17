@@ -927,6 +927,8 @@ public static class AutoRecorder {
         QolSettings settings = MicroblocksQolUtilsModule.Settings;
         bool unedited = !settings.RecordingEditingEnabled;
         if (unedited) clips = [new(recording.Path, 0, recording.TimelineTimeSeconds, "", 0, BgmFollowsVideo: true)];
+        long recordedAtUnixMs = RecordingPending.CreatedAtUnixMs(recording.Path);
+        if (recordedAtUnixMs <= 0) recordedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         current = null;
         bool reconstructJob = !unedited && reconstructBgm;
         bool freezeJob = !unedited && settings.RecordingRemoveFreezeFrames;
@@ -939,7 +941,8 @@ public static class AutoRecorder {
             RecordingPending.Seal(recording.Path, clips, output, unedited, reconstructJob, freezeJob, options);
             lastOutput = output;
             jobs.Insert(0, new RecordingFinalizationJob(clips, output,
-                SessionState.Automatic ? "自动录像" : "手动录像", reconstructJob, freezeJob, PreferVideoCopy: unedited));
+                SessionState.Automatic ? "自动录像" : "手动录像", reconstructJob, freezeJob,
+                PreferVideoCopy: unedited, RecordedAtUnixMs: recordedAtUnixMs));
         }
         Task stop = recording.StopAsync();
         FinishStoppedRecording(recording, stop, jobs, options);
@@ -1006,7 +1009,8 @@ public static class AutoRecorder {
             manifest.Automatic ? "自动录像" : "手动录像",
             manifest.ReconstructBgm,
             manifest.RemoveFreezeFrames,
-            PreferVideoCopy: unedited
+            PreferVideoCopy: unedited,
+            RecordedAtUnixMs: manifest.CreatedAtUnixMs
         );
         long finalizationId = BeginFinalization([job]);
         Interlocked.Increment(ref finalizingCount);
@@ -1041,7 +1045,8 @@ public static class AutoRecorder {
             areaSid,
             deathReplayDeathRoom.Length > 0 ? deathReplayDeathRoom : "room",
             !unedited && reconstructBgm,
-            !unedited && settings.RecordingRemoveFreezeFrames
+            !unedited && settings.RecordingRemoveFreezeFrames,
+            recording.RecordedAtUnixMs
         ));
         int retentionCount = Math.Max(0, settings.DeathReplayRetentionCount);
         if (retentionCount > 0 && PendingDeathReplays.Count > retentionCount) {
@@ -1244,7 +1249,8 @@ public static class AutoRecorder {
             string fileName = $"{death.OccurredAt:yyyyMMdd-HHmmss-fff}-{room}-death-{unique}.mp4";
             string output = Path.Combine(DeathReplayRoot, area, fileName);
             return new RecordingFinalizationJob(death.Clips, output, "死亡回放", death.ReconstructBgm,
-                death.RemoveFreezeFrames, PreferVideoCopy: true);
+                death.RemoveFreezeFrames, PreferVideoCopy: true,
+                RecordedAtUnixMs: death.RecordedAtUnixMs);
         }).ToList();
         PendingDeathReplays.Clear();
         return jobs;
@@ -1307,6 +1313,7 @@ public static class AutoRecorder {
                     preferVideoCopy: job.PreferVideoCopy,
                     options: options
                 ).ConfigureAwait(false)) {
+                    if (job.RecordedAtUnixMs > 0) PreserveRecordedTime(job);
                     completed = false;
                     RecordingLibrary.DeleteFinalizerArtifacts(job.Output);
                 } else if (NativeCaptureBridge.LastFinalizeMissingSfx) {
@@ -1356,8 +1363,11 @@ public static class AutoRecorder {
                 ++finalizationUpdateSequence
             );
             foreach (RecordingFinalizationJob job in jobs) {
+                DateTime startedAt = job.RecordedAtUnixMs > 0
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(job.RecordedAtUnixMs).LocalDateTime
+                    : DateTime.Now;
                 ActiveFinalizationOutputs[Path.GetFullPath(job.Output)] =
-                    new FinalizationOutputProgressState(0d, job.Description, id);
+                    new FinalizationOutputProgressState(0d, job.Description, id, startedAt);
             }
         }
         return id;
@@ -1381,6 +1391,17 @@ public static class AutoRecorder {
                 outputState.Progress = Math.Clamp(outputProgress, 0d, 1d);
                 outputState.Description = description;
             }
+        }
+    }
+
+    private static void PreserveRecordedTime(RecordingFinalizationJob job) {
+        try {
+            DateTime utc = DateTimeOffset.FromUnixTimeMilliseconds(job.RecordedAtUnixMs).UtcDateTime;
+            File.SetLastWriteTimeUtc(job.Output, utc);
+            string timeline = job.Output + ".timeline.json";
+            if (File.Exists(timeline)) File.SetLastWriteTimeUtc(timeline, utc);
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder");
         }
     }
 
@@ -1545,7 +1566,8 @@ public static class AutoRecorder {
         string AreaSid,
         string Room,
         bool ReconstructBgm,
-        bool RemoveFreezeFrames
+        bool RemoveFreezeFrames,
+        long RecordedAtUnixMs
     );
 
     private sealed record RecordingFinalizationJob(
@@ -1554,7 +1576,8 @@ public static class AutoRecorder {
         string Description,
         bool ReconstructBgm,
         bool RemoveFreezeFrames,
-        bool PreferVideoCopy = false
+        bool PreferVideoCopy = false,
+        long RecordedAtUnixMs = 0
     ) {
         public double Weight => Math.Max(0.1d, Clips.Sum(clip => clip.DurationSeconds));
     }
@@ -1574,9 +1597,10 @@ public static class AutoRecorder {
     private sealed class FinalizationOutputProgressState(
         double progress,
         string description,
-        long finalizationId
+        long finalizationId,
+        DateTime startedAt
     ) {
-        public DateTime StartedAt { get; } = DateTime.Now;
+        public DateTime StartedAt { get; } = startedAt;
         public double Progress { get; set; } = progress;
         public string Description { get; set; } = description;
         public long FinalizationId { get; } = finalizationId;

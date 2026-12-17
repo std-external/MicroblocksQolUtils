@@ -14,6 +14,7 @@ internal sealed class NativeRoomRecording {
     private readonly RecordingFreezeMarkers freezeMarkers;
 
     public string Path { get; }
+    public long RecordedAtUnixMs { get; }
     public string BgmPath => Path + ".bgmchunks";
     public string MusicEventsPath => Path + ".music.jsonl";
     public string SfxEventsPath => Path + ".sfxevents";
@@ -37,6 +38,7 @@ internal sealed class NativeRoomRecording {
         RecordingFreezeMarkers freezeMarkers) {
         this.capture = capture;
         Path = path;
+        RecordedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         targetFrameRate = MicroblocksQolUtilsModule.Settings.RecordingFrameRate;
         this.freezeMarkers = freezeMarkers;
     }

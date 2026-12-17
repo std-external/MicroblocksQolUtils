@@ -707,12 +707,14 @@ foreach (bool save in new[] { false, true }) {
     MicroblocksQolUtilsModule.Settings.RecordingDirectory = r;
     string folder = Path.Combine(r, ".working", "test_chapter|0");
     Directory.CreateDirectory(folder);
-    string src = Path.Combine(folder, "full-old.mkv");
+    string src = Path.Combine(folder, "full-20250102-030405-678-legacy.mkv");
     File.WriteAllText(src, "mkv");
     File.WriteAllText(RecordingPending.ManifestPath(src), "{\"Version\":1,\"Seconds\":7}");
     var pending = RecordingPending.List(r);
+    long startedAt = new DateTimeOffset(2025, 1, 2, 3, 4, 5, 678, TimeSpan.Zero).ToUnixTimeMilliseconds();
     Check(pending.Count == 1 && pending[0].Manifest.Seconds == 7 && !pending[0].Manifest.Sealed
-        && pending[0].Manifest.Unedited && pending[0].Manifest.Output.EndsWith("recovered/full-old.mp4"),
+        && pending[0].Manifest.Unedited && pending[0].Manifest.CreatedAtUnixMs == startedAt
+        && pending[0].Manifest.Output.EndsWith("recovered/full-20250102-030405-678-legacy.mp4"),
         "legacy manifest was not upgraded into a pending row");
     Check(RecordingLibrary.Scan().Count(entry => entry.Recovered) == 1, "legacy manifest not listed");
     Check(RecordingLibrary.DeletePending(src, out string deleteError),

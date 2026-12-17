@@ -180,7 +180,7 @@ var pendingType = typeof(AutoRecorder).GetNestedType("PendingDeathReplay", Bindi
 var pending = (System.Collections.IList)typeof(AutoRecorder)
     .GetField("PendingDeathReplays", PrivateStatic)!.GetValue(null)!;
 pending.Add(Activator.CreateInstance(pendingType,
-    new object[] { new[] { clip }, DateTime.Now, "test/area", "room", true, true })!);
+    new object[] { new[] { clip }, DateTime.Now, "test/area", "room", true, true, 1_234_567_890_000L })!);
 var jobs = ((System.Collections.IEnumerable)Call("TakeDeathReplayJobs")!).Cast<object>().ToArray();
 Check(jobs.Length == 1 && (bool)jobs[0].GetType().GetProperty("PreferVideoCopy")!.GetValue(jobs[0])!,
     "death replay job did not request packet copy");

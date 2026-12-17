@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 
 namespace Celeste.Mod.MicroblocksQolUtils;
@@ -64,6 +65,9 @@ internal static class RecordingPending {
 
     internal static string? OutputFor(string source) =>
         Live.TryGetValue(Path.GetFullPath(source), out RecordingManifest? manifest) ? manifest.Output : null;
+
+    internal static long CreatedAtUnixMs(string source) =>
+        Live.TryGetValue(Path.GetFullPath(source), out RecordingManifest? manifest) ? manifest.CreatedAtUnixMs : 0;
 
     /// <summary>Refresh the recoverable position. Called once per second while the source runs.</summary>
     internal static void Checkpoint(string source, double seconds) {
@@ -156,6 +160,7 @@ internal static class RecordingPending {
         if (manifest.Output.Length == 0)
             manifest.Output = Path.GetFullPath(Path.Combine(root, "full", "recovered",
                 Path.GetFileNameWithoutExtension(source) + ".mp4"));
+        if (manifest.CreatedAtUnixMs <= 0) manifest.CreatedAtUnixMs = RecordedStartUnixMs(source);
         if (manifest.Version >= 2) return;
         // Version 1 only stored the recoverable position; it was always an interrupted recording.
         manifest.Version = 2;
@@ -165,12 +170,21 @@ internal static class RecordingPending {
         manifest.RemoveFreezeFrames = false;
         manifest.Sealed = false;
         manifest.Clips = null;
-        if (manifest.CreatedAtUnixMs <= 0)
-            manifest.CreatedAtUnixMs = new DateTimeOffset(
-                File.Exists(source) ? File.GetLastWriteTimeUtc(source) : DateTime.UtcNow).ToUnixTimeMilliseconds();
         if (manifest.FrameRate <= 0) manifest.FrameRate = 60;
         if (manifest.BitrateKbps <= 0) manifest.BitrateKbps = 12000;
         if (manifest.Encoder.Length == 0) manifest.Encoder = "auto";
+    }
+
+    private static long RecordedStartUnixMs(string source) {
+        string stem = Path.GetFileNameWithoutExtension(source);
+        int separator = stem.IndexOf('-');
+        if (separator >= 0 && separator + 20 <= stem.Length
+            && DateTime.TryParseExact(stem.AsSpan(separator + 1, 19), "yyyyMMdd-HHmmss-fff",
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out DateTime start))
+            return new DateTimeOffset(start).ToUnixTimeMilliseconds();
+        return new DateTimeOffset(File.Exists(source) ? File.GetLastWriteTimeUtc(source) : DateTime.UtcNow)
+            .ToUnixTimeMilliseconds();
     }
 
     private static bool TryRead(string path, out RecordingManifest? manifest) {

@@ -119,7 +119,7 @@ namespace Celeste.Mod.MicroblocksQolUtils {
     public class NativeRoomRecording {
         public static List<NativeRoomRecording> Started=[];
         public static bool FailNextStart;
-        public string Path=""; public string AudioPath=>Path+".audio"; public string BgmPath=>Path+".bgm"; public string MusicEventsPath=>Path+".music"; public string SfxEventsPath=>Path+".sfxevents"; public string CaptureReportPath=>Path+".capture.json"; public string FreezeMarkersPath=>Path+".freeze.jsonl"; public string RecoveryManifestPath=>Path+".recovery.json";
+        public string Path=""; public long RecordedAtUnixMs=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); public string AudioPath=>Path+".audio"; public string BgmPath=>Path+".bgm"; public string MusicEventsPath=>Path+".music"; public string SfxEventsPath=>Path+".sfxevents"; public string CaptureReportPath=>Path+".capture.json"; public string FreezeMarkersPath=>Path+".freeze.jsonl"; public string RecoveryManifestPath=>Path+".recovery.json";
         public void CheckpointRecovery() { }
         public double MediaTimeSeconds; public bool HasAudioTap=>true;
         public double TimelineTimeSeconds => MediaTimeSeconds;
