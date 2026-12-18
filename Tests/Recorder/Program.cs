@@ -811,6 +811,34 @@ foreach (bool save in new[] { false, true }) {
     Check(!RecordingLibrary.DeletePending(outside, out _), "delete accepted a pending source outside .working");
     Check(File.Exists(outside), "rejected pending delete removed its source");
 }
+// A live export missing gameplay SFX keeps its source as a retryable pending row and
+// removes the incomplete output instead of leaving a completed MP4 that prunes the source.
+{
+    string r = IsolatedRoot("missing-sfx");
+    var(l, p, b) = Begin(AutoRecordingMode.Chapter);
+    MicroblocksQolUtilsModule.Settings.RecordingDirectory = r;
+    Tick(l); Advance(4);
+    var source = NativeRoomRecording.Started[0];
+    string sourcePath = MakeSource(source);
+    NativeCaptureBridge.LastFinalizeMissingSfx = true;
+    NativeRecordingFinalizer.CreateOutput = true;
+    try {
+        AutoRecorder.StopManual(l, true); Tick(l);
+        WaitFinalizing();
+        for (int i = 0; i < 400 && AutoRecorder.IsCleaning; i++) Thread.Sleep(10);
+        var pending = RecordingPending.List(r);
+        Check(pending.Count == 1 && pending[0].Source == sourcePath && File.Exists(sourcePath),
+            "missing-SFX export did not keep its source pending");
+        string output = pending[0].Manifest.Output;
+        Check(!File.Exists(output) && !File.Exists(output + ".timeline.json"),
+            "missing-SFX export left its incomplete output behind");
+        Check(RecordingLibrary.Scan().Count(entry => entry.Pending) == 1,
+            "missing-SFX source was not listed as a pending row");
+    } finally {
+        NativeCaptureBridge.LastFinalizeMissingSfx = false;
+        NativeRecordingFinalizer.CreateOutput = false;
+    }
+}
 // Cleanup drops a stale pending source whose export already produced its MP4 and timeline,
 // and an abandoned manifest that can never become an exportable pending row.
 {

@@ -145,7 +145,7 @@ namespace Celeste.Mod.MicroblocksQolUtils {
         internal static bool FailNext, CreateOutput;
         internal static Task<bool> FinishAsync(IReadOnlyList<RecordingClip> clips,string output,string description,bool bgm,bool freeze,Action<double> progress,bool preferVideoCopy=false,RecordingExportOptions? options=null) {
               if (FailNext) { FailNext=false; progress(0); return Task.FromResult(false); }
-              if (CreateOutput) { Directory.CreateDirectory(Path.GetDirectoryName(output)!); File.WriteAllText(output, "mp4"); }
+              if (CreateOutput) { Directory.CreateDirectory(Path.GetDirectoryName(output)!); File.WriteAllText(output, "mp4"); File.WriteAllText(output + ".timeline.json", "{}"); }
               Jobs.Add(new(clips,output,description,preferVideoCopy,options)); progress(1); return Task.FromResult(true);
         }
     }

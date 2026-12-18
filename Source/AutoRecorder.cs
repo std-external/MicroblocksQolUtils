@@ -1311,8 +1311,15 @@ public static class AutoRecorder {
                             // Keep the source mkv and the event journals: an export without a
                             // gameplay SFX track can only be repaired from them.
                             completed = false;
-                            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
-                                $"Export {Path.GetFileName(job.Output)} has no SFX track; keeping the recording sources for a re-render");
+                            string source = job.Clips.Count > 0 ? job.Clips[0].Source : "";
+                            if (source.Length > 0 && File.Exists(RecordingPending.ManifestPath(source))) {
+                                DeleteIncompleteExport(job.Output);
+                                Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
+                                    $"Export {Path.GetFileName(job.Output)} has no SFX track; removed the incomplete export and kept the recording sources for a re-render");
+                            } else {
+                                Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
+                                    $"Export {Path.GetFileName(job.Output)} has no SFX track; keeping the recording sources for a re-render");
+                            }
                         } else {
                             Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder",
                                 $"Export {Path.GetFileName(job.Output)} has no SFX track; the pending source was released anyway");
@@ -1392,6 +1399,16 @@ public static class AutoRecorder {
             File.SetLastWriteTimeUtc(job.Output, utc);
             string timeline = job.Output + ".timeline.json";
             if (File.Exists(timeline)) File.SetLastWriteTimeUtc(timeline, utc);
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder");
+        }
+    }
+
+    private static void DeleteIncompleteExport(string output) {
+        try {
+            if (File.Exists(output)) File.Delete(output);
+            string timeline = output + ".timeline.json";
+            if (File.Exists(timeline)) File.Delete(timeline);
         } catch (Exception exception) {
             Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder");
         }
