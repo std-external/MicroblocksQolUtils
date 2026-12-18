@@ -146,6 +146,11 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
     }
 
+    internal static MaterialModOptions? ActiveLevelPage =>
+        activeLevelPage is { Visible: true } ? activeLevelPage : null;
+
+    private static MaterialModOptions? activeLevelPage;
+
     public MaterialModOptions() {
         Tag = Tags.HUD | Tags.PauseUpdate | Tags.TransitionUpdate;
     }
@@ -175,6 +180,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
 
     public static void Unload() {
         Everest.Events.Level.OnCreatePauseMenuButtons -= ReplacePauseMenuButton;
+        activeLevelPage = null;
         gotoRoutineHook?.Dispose();
         gotoRoutineHook = null;
         hookFailed = false;
@@ -212,6 +218,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     public override void Added(Scene scene) {
         base.Added(scene);
         if (pauseLevel is null) return;
+        activeLevelPage = this;
         Visible = true;
         display = true;
         ease = 0f;
@@ -222,6 +229,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     public override void Removed(Scene scene) {
+        if (ReferenceEquals(activeLevelPage, this)) activeLevelPage = null;
         SetSearchTarget(SearchTarget.None);
         EndInlineEdit();
         CloseTextEntry();

@@ -191,14 +191,8 @@ internal static class MaterialAcrylicRenderer {
 
     private static void DrawCursorOverlay(IMaterialAcrylicPage? page) {
         IMaterialCursorOverlay? cursor = page as IMaterialCursorOverlay
-            ?? MaterialModOptions.ActivePage as IMaterialCursorOverlay;
-        if (cursor is null && Engine.Scene is Level level) {
-            foreach (Entity entity in level.Entities) {
-                if (entity is not MaterialModOptions { Visible: true } options) continue;
-                cursor = options;
-                break;
-            }
-        }
+            ?? MaterialModOptions.ActivePage as IMaterialCursorOverlay
+            ?? MaterialModOptions.ActiveLevelPage as IMaterialCursorOverlay;
         if (cursor is null) return;
         try {
             DrawScreenBatch(cursor.RenderCursorOverlay);
