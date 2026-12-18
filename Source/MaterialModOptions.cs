@@ -1881,14 +1881,28 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         List<TextMenu.Item> all = [];
         CollectCompositeItems(root, all);
         foreach (TextMenu.Item item in all) {
-            if (!targetPath.Contains(item)) CollapseCompositeItem(item, invokeLeave: true);
+            if (!targetPath.Any(pathItem => ReferenceEquals(pathItem, item)))
+                CollapseCompositeItem(item, invokeLeave: true);
         }
-        foreach (TextMenu.Item item in targetPath) {
-            if (item == target) continue;
+        for (int index = 0; index < targetPath.Count; index++) {
+            TextMenu.Item item = targetPath[index];
+            if (index < targetPath.Count - 1) SetCompositeCurrent(item, targetPath[index + 1]);
+            if (index == targetPath.Count - 1) break;
             SetExpandedComposite(item, false);
             if (item is TextMenuExt.SubMenu submenu) submenu.ItemsVisible = true;
         }
         SetExpandedComposite(target, true);
+    }
+
+    private static void SetCompositeCurrent(TextMenu.Item container, TextMenu.Item item) {
+        if (!TryGetCompositeList(container, out _, out _, out _, out List<TextMenu.Item> items)) return;
+        int index = items.IndexOf(item);
+        if (index < 0) return;
+        TextMenu.Item? previous = CompositeCurrent(container);
+        if (ReferenceEquals(previous, item)) return;
+        previous?.OnLeave?.Invoke();
+        if (container is TextMenuExt.SubMenu submenu) submenu.Selection = index;
+        else if (container is TextMenuExt.OptionSubMenu optionSubMenu) optionSubMenu.Selection = index;
     }
 
     private static bool FindCompositePath(TextMenu.Item current, TextMenu.Item target,
@@ -1956,11 +1970,19 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         TextMenu.Item container = root;
         while (CompositeCurrent(container) is { } current
                && IsCompositeMenu(current)
-               && IsExpandedComposite(current)) {
+               && IsCompositeOpen(current)) {
             path.Add(current);
             container = current;
         }
         return path;
+    }
+
+    private static bool IsCompositeOpen(TextMenu.Item container) {
+        if (IsExpandedComposite(container)) return true;
+        if (container is TextMenuExt.SubMenu { ItemsVisible: false }) return false;
+        return CompositeCurrent(container) is { } current
+            && IsCompositeMenu(current)
+            && IsCompositeOpen(current);
     }
 
     private static TextMenu.Item? CompositeCurrent(TextMenu.Item container) => container switch {
