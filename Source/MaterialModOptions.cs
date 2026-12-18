@@ -1671,16 +1671,14 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             return;
         }
 
-        List<TextMenu.Item> path = CompositeFocusPath(root);
-        TextMenu.Item active = path[^1];
+        TextMenu.Item active = ActiveComposite(root);
         if (!IsCompositeTyping(active)) {
             UpdateCompositeKeyboard(active);
             if (compositePopupItem is null) {
                 ConsumeCompositePopupInput();
                 return;
             }
-            path = CompositeFocusPath(root);
-            active = path[^1];
+            active = ActiveComposite(root);
         }
 
         UpdateCompositeMouse(layout, root, active, body, mouse);
@@ -1689,16 +1687,13 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             return;
         }
 
-        path = CompositeFocusPath(root);
-        active = path[^1];
         UpdateMenuWithoutCompositeInput();
         if (menu is null) {
             ConsumeCompositePopupInput();
             return;
         }
 
-        path = CompositeFocusPath(root);
-        active = path[^1];
+        active = ActiveComposite(root);
         if (!IsPopupCompositeOpen(root)) {
             ReleaseCompositePopup();
             ConsumeCompositePopupInput();
@@ -1762,8 +1757,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         if (hit is not { } target) return;
         if (!ReferenceEquals(target.Container, active)) {
             FocusCompositeContainer(root, target.Container);
-            List<TextMenu.Item> path = CompositeFocusPath(root);
-            if (!ReferenceEquals(target.Container, path[^1])) return;
+            if (!ReferenceEquals(target.Container, ActiveComposite(root))) return;
         }
         SetCompositeSelection(target.Container, target.Index, animate: true);
         if (!MaterialTouch.PressedLeftButton) return;
@@ -1959,10 +1953,14 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     private static bool IsPopupCompositeOpen(TextMenu.Item root) {
-        foreach (TextMenu.Item item in CompositeFocusPath(root)) {
-            if (IsExpandedComposite(item)) return true;
+        TextMenu.Item container = root;
+        while (true) {
+            if (IsExpandedComposite(container)) return true;
+            if (CompositeCurrent(container) is not { } current
+                || !IsCompositeMenu(current)
+                || !IsCompositeOpen(current)) return false;
+            container = current;
         }
-        return false;
     }
 
     private static List<TextMenu.Item> CompositeFocusPath(TextMenu.Item root) {
@@ -1976,6 +1974,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
         return path;
     }
+
+    private static TextMenu.Item ActiveComposite(TextMenu.Item root) => CompositeFocusPath(root)[^1];
 
     private static bool IsCompositeOpen(TextMenu.Item container) {
         if (IsExpandedComposite(container)) return true;
@@ -2052,10 +2052,6 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private static bool SubMenuEntersOnSelect(TextMenuExt.SubMenu submenu) =>
         submenuEnterOnSelectField?.GetValue(submenu) is true;
 
-    private static bool CompositeHasHoverable(TextMenu.Item container) =>
-        TryGetCompositeList(container, out _, out _, out _, out List<TextMenu.Item> items)
-        && items.Any(item => item.Hoverable);
-
     private static List<int> OptionSubMenuEntries(TextMenuExt.OptionSubMenu optionSubMenu) {
         List<int> entries = [];
         if (optionSubMenu.Hoverable) entries.Add(-1);
@@ -2069,7 +2065,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
 
     private static void MoveCompositeSelection(TextMenu.Item container, int direction) {
         if (container is TextMenuExt.SubMenu submenu) {
-            if (!CompositeHasHoverable(submenu)) return;
+            if (!submenu.Items.Any(item => item.Hoverable)) return;
             submenu.MoveSelection(direction, wiggle: true);
         } else if (container is TextMenuExt.OptionSubMenu optionSubMenu) {
             MoveOptionSubMenuSelection(optionSubMenu, direction);
@@ -2112,11 +2108,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
         optionSubMenuLastDirField?.SetValue(optionSubMenu, direction < 0 ? -1 : 1);
         optionSubMenu.ValueWiggler?.Start();
-        if (optionSubMenu.Selection < 0) {
-            optionSubMenu.Selection = -1;
-        } else {
-            optionSubMenu.FirstSelection();
-        }
+        if (optionSubMenu.Selection >= 0) optionSubMenu.FirstSelection();
         optionSubMenu.OnValueChange?.Invoke(optionSubMenu.MenuIndex);
     }
 
@@ -2190,14 +2182,11 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private void CloseCompositePopup(bool playSound = true) {
         TextMenu.Item? root = compositePopupItem;
         if (root is null) return;
-        while (true) {
-            List<TextMenu.Item> path = CompositeFocusPath(root);
-            if (path.Count <= 1) break;
-            TextMenu.Item active = path[^1];
-            CollapseCompositeItem(active, invokeLeave: true);
-            SetExpandedComposite(path[^2], true);
+        List<TextMenu.Item> path = CompositeFocusPath(root);
+        for (int index = path.Count - 1; index >= 0; index--) {
+            SetExpandedComposite(path[index], true);
+            CollapseCompositeItem(path[index], invokeLeave: true);
         }
-        CollapseCompositeItem(root, invokeLeave: true);
         if (root is TextMenuExt.SubMenu submenu && menu is not null)
             menu.AutoScroll = submenu.AutoScroll;
         ReleaseCompositePopup();
@@ -2237,8 +2226,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     private void EnsureCompositePopupSelectionVisible(ModOptionsLayout layout, TextMenu.Item root) {
-        List<TextMenu.Item> path = CompositeFocusPath(root);
-        TextMenu.Item active = path[^1];
+        TextMenu.Item active = ActiveComposite(root);
         if (!IsExpandedComposite(active) || CompositeCurrent(active) is not { } current) return;
         MaterialRect? target = null;
         foreach (CompositePlacement placement in CompositePlacements(layout, root)) {
