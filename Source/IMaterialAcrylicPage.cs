@@ -11,3 +11,7 @@ internal interface IMaterialAcrylicOverlay {
     void RestoreOverlaysAfterAcrylicCapture();
     void RenderOverlaysAboveAcrylic();
 }
+
+internal interface IMaterialCursorOverlay {
+    void RenderCursorOverlay();
+}
