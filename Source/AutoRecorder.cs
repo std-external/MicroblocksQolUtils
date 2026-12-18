@@ -1037,8 +1037,7 @@ public static class AutoRecorder {
             areaSid,
             deathReplayDeathRoom.Length > 0 ? deathReplayDeathRoom : "room",
             !unedited && reconstructBgm,
-            !unedited && settings.RecordingRemoveFreezeFrames,
-            recording.RecordedAtUnixMs
+            !unedited && settings.RecordingRemoveFreezeFrames
         ));
         int retentionCount = Math.Max(0, settings.DeathReplayRetentionCount);
         if (retentionCount > 0 && PendingDeathReplays.Count > retentionCount) {
@@ -1242,7 +1241,7 @@ public static class AutoRecorder {
             string output = Path.Combine(DeathReplayRoot, area, fileName);
             return new RecordingFinalizationJob(death.Clips, output, "死亡回放", death.ReconstructBgm,
                 death.RemoveFreezeFrames, PreferVideoCopy: true,
-                RecordedAtUnixMs: death.RecordedAtUnixMs);
+                RecordedAtUnixMs: new DateTimeOffset(death.OccurredAt).ToUnixTimeMilliseconds());
         }).ToList();
         PendingDeathReplays.Clear();
         return jobs;
@@ -1568,8 +1567,7 @@ public static class AutoRecorder {
         string AreaSid,
         string Room,
         bool ReconstructBgm,
-        bool RemoveFreezeFrames,
-        long RecordedAtUnixMs
+        bool RemoveFreezeFrames
     );
 
     private sealed record RecordingFinalizationJob(

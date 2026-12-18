@@ -14,7 +14,6 @@ internal sealed class NativeRoomRecording {
     private readonly RecordingFreezeMarkers freezeMarkers;
 
     public string Path { get; }
-    public long RecordedAtUnixMs { get; }
     public string CaptureReportPath => Path + ".capture.json";
     public bool HasAudioTap => capture.HasAudioTap;
 
@@ -34,7 +33,6 @@ internal sealed class NativeRoomRecording {
         RecordingFreezeMarkers freezeMarkers) {
         this.capture = capture;
         Path = path;
-        RecordedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         targetFrameRate = MicroblocksQolUtilsModule.Settings.RecordingFrameRate;
         this.freezeMarkers = freezeMarkers;
     }
