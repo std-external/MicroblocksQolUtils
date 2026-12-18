@@ -25,6 +25,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private const float RowTextOffset = 58f;
     // Error text uses a lighter tone than the border.
     private static readonly Color ErrorTextColor = new(255, 180, 171);
+    private static readonly Color PaletteSeed = new(126, 99, 184);
     private const float DropdownItemHeight = 46f;
     private const int DropdownMaxVisibleItems = 8;
     private const int SearchTextLimit = 80;
@@ -95,7 +96,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private float inputDelay;
     internal bool AcceptsTouch => Visible && Active && display && inputDelay <= 0 && ease > 0.99f
         && (pauseLevel is not null || Selected && Focused);
-    private string TouchContext => $"mods:{selectedTab}:{tabSearch.Text}:{settingSearch.Text}:{dropdownItem?.GetHashCode()}:{compositePopupItem?.GetHashCode()}:{CompositeTouchKey()}";
+    private string TouchContext => $"mods:{selectedTab}:{tabSearch.Text}:{settingSearch.Text}:{IdentityHash(dropdownItem)}:{CompositeTouchKey()}";
     private CloseDestination closeDestination;
     private bool saveStarted;
     private string? savedTabId;
@@ -418,7 +419,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         if (!Visible || ease <= 0f || menu is null) return;
         float alpha = Ease.CubeOut(ease);
         ModOptionsLayout layout = ModOptionsLayout.Create(1f - alpha);
-        MaterialPalette palette = MaterialPalette.FromSeed(new Color(126, 99, 184));
+        MaterialPalette palette = MaterialPalette.FromSeed(PaletteSeed);
         Draw.Rect(0f, 0f, ScreenWidth, ScreenHeight, palette.Scrim * (0.90f * alpha));
 
         MaterialSplitPageChrome.RenderHeader(layout.Header, "extension",
@@ -438,7 +439,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     void IMaterialCursorOverlay.RenderCursorOverlay() {
         if (!Visible || ease <= 0f || menu is null || textEntry is not null) return;
         float alpha = Ease.CubeOut(ease);
-        MaterialPalette palette = MaterialPalette.FromSeed(new Color(126, 99, 184));
+        MaterialPalette palette = MaterialPalette.FromSeed(PaletteSeed);
         MaterialUiKit.Cursor(MaterialTouch.Position, palette, alpha);
     }
 
@@ -1699,7 +1700,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             ConsumeCompositePopupInput();
             return;
         }
-        if (IsCompositeTyping(active) && CompositeTextCancelPressed()
+        if (CompositeTextCancelPressed()
             && CompositeCurrent(active) is TextMenuExt.TextBox { Typing: true } textBox) {
             textBox.StopTyping();
         }
@@ -1739,10 +1740,9 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private void UpdateCompositeMouse(ModOptionsLayout layout, TextMenu.Item root, TextMenu.Item active,
         MaterialRect body, Vector2 mouse) {
         if (!MaterialTouch.WasMoved || MaterialTouch.WheelDelta != 0) return;
-        if (IsCompositeTyping(active)) {
+        if (CompositeCurrent(active) is TextMenuExt.TextBox { Typing: true } textBox) {
             if (!MaterialTouch.PressedLeftButton) return;
-            if (CompositeCurrent(active) is TextMenuExt.TextBox { Typing: true } textBox)
-                textBox.StopTyping();
+            textBox.StopTyping();
         }
         if (!body.Contains(mouse)) return;
         CompositePlacement? hit = null;
@@ -1770,23 +1770,12 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             return;
         }
         if (TryGetOption(item, out OptionSnapshot option)) {
-            if (option.Kind == OptionKind.Switch) {
-                ConfirmCompositeItem(item);
-            } else if (TryGetCompositeRightControl(item, row, mouse, out bool left)) {
-                if (left) item.LeftPressed();
-                else item.RightPressed();
-            } else {
-                item.RightPressed();
-            }
+            if (option.Kind == OptionKind.Switch) ConfirmCompositeItem(item);
+            else AdjustCompositeControl(item, row, mouse);
             return;
         }
         if (TryGetIntSlider(item, out _)) {
-            if (TryGetCompositeRightControl(item, row, mouse, out bool left)) {
-                if (left) item.LeftPressed();
-                else item.RightPressed();
-            } else {
-                item.RightPressed();
-            }
+            AdjustCompositeControl(item, row, mouse);
             return;
         }
         if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
@@ -1803,6 +1792,15 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private static void ConfirmCompositeItem(TextMenu.Item item) {
         item.ConfirmPressed();
         item.OnPressed?.Invoke();
+    }
+
+    private static void AdjustCompositeControl(TextMenu.Item item, MaterialRect row, Vector2 mouse) {
+        if (!TryGetCompositeRightControl(item, row, mouse, out bool left)) {
+            item.RightPressed();
+            return;
+        }
+        if (left) item.LeftPressed();
+        else item.RightPressed();
     }
 
     private static bool TryGetCompositeRightControl(TextMenu.Item item, MaterialRect row, Vector2 mouse,
@@ -1854,9 +1852,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
                 placements.Add(new CompositePlacement(container, child, index,
                     new MaterialRect(x, y, renderWidth, clickHeight)));
             }
-            if (child is TextMenuExt.SubMenu submenu && submenu.ItemsVisible) {
-                AppendCompositePlacements(child, x, y, renderWidth, placements);
-            } else if (child is TextMenuExt.OptionSubMenu) {
+            if (child is TextMenuExt.OptionSubMenu
+                || (child is TextMenuExt.SubMenu submenu && submenu.ItemsVisible)) {
                 AppendCompositePlacements(child, x, y, renderWidth, placements);
             }
             y += height + spacing;
@@ -2004,9 +2001,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         Input.MenuCancel.Pressed
         || Input.ESC.Pressed
         || MInput.Keyboard.Pressed(Keys.Escape)
-        || (Input.Pause.Pressed
-            && !MInput.Keyboard.Pressed(Keys.Enter)
-            && !MInput.Keyboard.Pressed(Keys.Space));
+        || Input.Pause.Pressed;
 
     private static bool CompositeTextCancelPressed() =>
         Input.ESC.Pressed
@@ -2397,12 +2392,14 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private string CompositeTouchKey() {
         if (compositePopupItem is not { } root) return "";
         List<TextMenu.Item> path = CompositeFocusPath(root);
-        return string.Join(".", path.Select(item => RuntimeHelpers.GetHashCode(item).ToString()));
+        return string.Join(".", path.Select(IdentityHash));
     }
 
     private static string CompositePlacementKey(CompositePlacement placement) =>
-        $"mod-options.popup.{RuntimeHelpers.GetHashCode(placement.Container)}."
-        + $"{RuntimeHelpers.GetHashCode(placement.Item)}.{placement.Index}";
+        $"mod-options.popup.{RuntimeHelpers.GetHashCode(placement.Container)}.{RuntimeHelpers.GetHashCode(placement.Item)}.{placement.Index}";
+
+    private static string IdentityHash(object? value) =>
+        value is null ? "" : RuntimeHelpers.GetHashCode(value).ToString();
 
     private void TouchSearch(SearchTarget target, string value) {
         SetSearchTarget(target);
