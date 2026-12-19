@@ -19,9 +19,10 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private const float RowGap = 10f;
     private const float StandardRowHeight = 78f;
     private const float DescribedTitleHeight = 48f;
-    private const float DescriptionLineHeight = 23f;
-    private const float DescriptionTopPadding = 0f;
-    private const float DescriptionBottomPadding = 12f;
+    private const float DescriptionLineHeight = 28f;
+    private const float DescriptionScale = 0.32f;
+    private const float DescriptionTopPadding = 8f;
+    private const float DescriptionBottomPadding = 8f;
     private const float RowTextOffset = 58f;
     // Error text uses a lighter tone than the border.
     private static readonly Color ErrorTextColor = new(255, 180, 171);
@@ -30,6 +31,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private const int DropdownMaxVisibleItems = 8;
     private const int SearchTextLimit = 80;
     private const float CompositePopupHorizontalPadding = 48f;
+    private const float CompositePopupDescriptionGap = 14f;
     // Rate-limit the tick audio when adjusting slider.
     private const float SliderAudioInterval = 0.08f;
 
@@ -407,6 +409,10 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         UpdateMouse(layout);
         int previousSelection = menu.Selection;
         if (rangeHandled) menu.Focused = false;
+        if (menu.Current is TextMenuExt.OptionSubMenu) {
+            ConsumeCompositeButton(Input.MenuLeft);
+            ConsumeCompositeButton(Input.MenuRight);
+        }
         menu.Update();
         if (rangeHandled) menu.Focused = true;
         if (menu.Current is { } expanded && IsCompositeMenu(expanded) && IsExpandedComposite(expanded)) {
@@ -1304,8 +1310,15 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         List<RowEntry> rows = [];
         if (tabs.Count == 0 || !FilteredTabIndices().Contains(selectedTab)) return rows;
         ModTab tab = tabs[selectedTab];
+        bool hasOwner = false;
         foreach (TextMenu.Item item in tab.Items) {
-            if (item is TextMenuExt.EaseInSubHeaderExt || !item.Visible) continue;
+            if (item is TextMenuExt.EaseInSubHeaderExt description) {
+                if (!hasOwner && description.Title.Length > 0 && description.Alpha > 0.01f)
+                    rows.Add(new RowEntry(description, null));
+                continue;
+            }
+            hasOwner = true;
+            if (!item.Visible) continue;
             rows.Add(new RowEntry(item, SelectDescription(SourceTabFor(item, tab), item)));
         }
         return rows;
@@ -1322,12 +1335,15 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         return result;
     }
 
+    private static bool DescriptionVisible(TextMenuExt.EaseInSubHeaderExt description) =>
+        description.FadeVisible || description.Alpha > 0.01f;
+
     private static TextMenuExt.EaseInSubHeaderExt? SelectDescription(ModTab tab, TextMenu.Item owner) {
         List<TextMenuExt.EaseInSubHeaderExt> candidates = DescriptionCandidates(tab, owner);
         if (candidates.Count == 0) return null;
         string relaunch = Dialog.Clean("MODOPTIONS_NEEDSRELAUNCH");
         TextMenuExt.EaseInSubHeaderExt? warning = candidates.LastOrDefault(description =>
-            description.FadeVisible
+            DescriptionVisible(description)
             && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase)
             && IsWarningColor(description.TextColor));
         if (warning is not null) return warning;
@@ -1335,7 +1351,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             description.TextColor == Color.Gray);
         if (regular is not null) return regular;
         TextMenuExt.EaseInSubHeaderExt? active = candidates.FirstOrDefault(description =>
-            description.FadeVisible
+            DescriptionVisible(description)
             && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase));
         if (active is not null) return active;
         return candidates.FirstOrDefault(description =>
@@ -2146,12 +2162,11 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             items = submenu.Items;
             return true;
         }
-        if (container is TextMenuExt.OptionSubMenu optionSubMenu
-            && optionSubMenu.CurrentMenu is { } currentMenu) {
+        if (container is TextMenuExt.OptionSubMenu optionSubMenu) {
             titleHeight = optionSubMenu.TitleHeight;
             spacing = optionSubMenu.ItemSpacing;
             indent = optionSubMenu.ItemIndent;
-            items = currentMenu;
+            items = optionSubMenu.CurrentMenu ?? [];
             return true;
         }
         titleHeight = 0f;
@@ -2171,6 +2186,13 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         if (!IsExpandedComposite(item)) {
             item.ConfirmPressed();
             item.OnPressed?.Invoke();
+        }
+        if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
+            // The header is itself a selectable value; start focus there rather than
+            // on the first child, including when the current menu has no items.
+            CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
+            optionSubMenu.Selection = -1;
+            optionSubMenu.Focused = true;
         }
         if (IsExpandedComposite(item)) AdoptCompositePopup(item);
     }
@@ -2492,6 +2514,10 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
                 if (rect.Bottom < layout.Rows.Y || rect.Y > layout.Rows.Bottom) continue;
                 renderedAny = true;
                 bool selected = menu.Current == item && item.Hoverable;
+                if (item is TextMenuExt.EaseInSubHeaderExt standalone && placement.Description is null) {
+                    RenderDescription(standalone, rect, palette, alpha, embedded: false, listRow: true);
+                    continue;
+                }
                 if (item is TextMenu.SubHeader header) {
                     string title = MaterialTextUtil.Ellipsize(header.Title, rect.Width - 16f,
                         0.34f, UiFontWeight.Bold);
@@ -2522,7 +2548,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
                         hasDescription ? primary.Y + DescribedTitleHeight / 2f : primary.Center.Y), selected);
                 }
                 if (placement.Description is { } description) {
-                    RenderDescription(description.Title,
+                    RenderDescription(description,
                         new MaterialRect(rect.X, rect.Y + DescribedTitleHeight,
                             rect.Width, rect.Bottom - rect.Y - DescribedTitleHeight),
                         palette, alpha, embedded: true);
@@ -2798,22 +2824,31 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             enabled ? palette.OnSurface : palette.OnSurfaceVariant * 0.5f, alpha);
     }
 
-    private static void RenderDescription(string text, MaterialRect rect, MaterialPalette palette, float alpha,
-        bool embedded = false) {
-        float inset = embedded ? 24f : 12f;
-        if (!embedded) MaterialUi.RoundedRect(rect.X + inset, rect.Y, rect.Width - inset * 2f, rect.Height, 18f,
-            palette.Primary * (0.13f * alpha));
-        float contentY = rect.Y + DescriptionTopPadding;
-        float textX = embedded ? rect.X + RowTextOffset : rect.X + inset + 30f;
+    private static void RenderDescription(TextMenuExt.EaseInSubHeaderExt description,
+        MaterialRect rect, MaterialPalette palette, float alpha, bool embedded = false,
+        bool listRow = false) {
+        bool regular = description.TextColor == Color.Gray;
+        float descriptionAlpha = regular ? alpha : alpha * Math.Clamp(description.Alpha, 0f, 1f);
+        if (descriptionAlpha <= 0.001f) return;
+        Color accent = regular ? palette.Primary : Color.Lerp(description.TextColor, Color.White, 0.2f);
+        Color textColor = regular ? palette.OnSurfaceVariant : accent;
+        float inset = embedded ? 24f : listRow ? 0f : 12f;
+        float panelX = rect.X + inset;
+        float panelWidth = rect.Width - inset * 2f;
+        if (!embedded) MaterialUi.RoundedRect(panelX, rect.Y, panelWidth, rect.Height,
+            listRow ? 14f : 18f, accent * (0.13f * descriptionAlpha));
+        float textX = embedded ? rect.X + RowTextOffset : panelX + 42f;
         if (!embedded) {
-            MaterialUiKit.Icon("info", new Vector2(rect.X + inset + 12f, contentY + 12f), 17f,
-                palette.Primary, alpha, filled: true);
+            float iconY = rect.Y + DescriptionTopPadding + DescriptionLineHeight * 0.5f;
+            MaterialUiKit.Icon("info", new Vector2(panelX + 22f, iconY), 20f,
+                accent, descriptionAlpha, filled: true);
         }
-        List<string> lines = DescriptionLines(text, rect.Width, embedded);
-        float y = contentY;
+        List<string> lines = DescriptionLines(description.Title, rect.Width, embedded, listRow);
+        float y = rect.Y + DescriptionTopPadding;
         foreach (string line in lines) {
-            MaterialUiKit.Text(line, new Vector2(textX, y), Vector2.Zero,
-                MaterialTextRole.Caption, palette.OnSurfaceVariant, alpha, scaleOverride: 0.25f);
+            float lineCenterY = y + DescriptionLineHeight * 0.5f;
+            MaterialUiKit.Text(line, new Vector2(textX, lineCenterY), new Vector2(0f, 0.5f),
+                MaterialTextRole.Caption, textColor, descriptionAlpha, scaleOverride: DescriptionScale);
             y += DescriptionLineHeight;
         }
     }
@@ -2960,10 +2995,22 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             try {
                 float actualWidth = widthOverridden ? renderWidth : originalWidth;
                 float x = body.X + Math.Max(18f, (body.Width - actualWidth) / 2f);
+                float contentTop = body.Y - compositePopupScroll.Offset
+                    + (itemHeight - item.Height()) * 0.5f;
                 float y = body.Y - compositePopupScroll.Offset + itemHeight / 2f;
                 bool highlighted = item is not TextMenuExt.OptionSubMenu optionSubMenu
                     || optionSubMenu.Selection < 0;
                 item.Render(new Vector2(x, y), highlighted);
+                if (PopupDescription(item) is { } description) {
+                    float descriptionWidth = CompositePopupDescriptionWidth(layout);
+                    float descriptionHeight = DescriptionHeight(description.Title, descriptionWidth,
+                        embedded: false);
+                    RenderDescription(description,
+                        new MaterialRect(body.X + 24f,
+                            contentTop + item.Height() + CompositePopupDescriptionGap,
+                            descriptionWidth, descriptionHeight),
+                        palette, alpha, embedded: false);
+                }
             } finally {
                 if (widthOverridden) TrySetTextMenuRenderWidth(menu, originalWidth);
             }
@@ -3009,9 +3056,24 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     private float MaxCompositePopupScroll(ModOptionsLayout layout) {
-        if (compositePopupItem is null) return 0f;
-        return Math.Max(0f, compositePopupItem.Height() - CompositePopupBody(layout).Height);
+        if (compositePopupItem is not { } root) return 0f;
+        float rootHeight = root.Height();
+        float itemHeight = Math.Max(ActiveFont.LineHeight, rootHeight);
+        float contentHeight = (itemHeight - rootHeight) * 0.5f + rootHeight;
+        if (PopupDescription(root) is { } description) {
+            contentHeight += CompositePopupDescriptionGap + DescriptionHeight(description.Title,
+                CompositePopupDescriptionWidth(layout), embedded: false);
+        }
+        return Math.Max(0f, contentHeight - CompositePopupBody(layout).Height);
     }
+
+    private TextMenuExt.EaseInSubHeaderExt? PopupDescription(TextMenu.Item root) {
+        if (tabs.Count == 0) return null;
+        return SelectDescription(SourceTabFor(root, tabs[selectedTab]), root);
+    }
+
+    private static float CompositePopupDescriptionWidth(ModOptionsLayout layout) =>
+        Math.Max(160f, CompositePopupBody(layout).Width - 48f);
 
     private float MaxTabScroll(ModOptionsLayout layout) {
         int count = FilteredTabIndices().Count;
@@ -3381,6 +3443,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private static bool CanSelect(TextMenu.Item item) => item.Visible && item.Selectable;
 
     private static float RowHeight(RowEntry row, float rowWidth) {
+        if (row.Item is TextMenuExt.EaseInSubHeaderExt standalone && row.Description is null)
+            return DescriptionHeight(standalone.Title, rowWidth, embedded: false, listRow: true);
         float height = PrimaryRowHeight(row.Item);
         if (row.Description is { } description) {
             height = Math.Max(height,
@@ -3394,17 +3458,18 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         return StandardRowHeight;
     }
 
-    private static float DescriptionHeight(string text, float rowWidth, bool embedded) =>
+    private static float DescriptionHeight(string text, float rowWidth, bool embedded, bool listRow = false) =>
         DescriptionTopPadding
-        + Math.Max(1, DescriptionLines(text, rowWidth, embedded).Count) * DescriptionLineHeight
+        + Math.Max(1, DescriptionLines(text, rowWidth, embedded, listRow).Count) * DescriptionLineHeight
         + DescriptionBottomPadding;
 
-    private static List<string> DescriptionLines(string text, float rowWidth, bool embedded) {
-        float inset = embedded ? 24f : 12f;
+    private static List<string> DescriptionLines(string text, float rowWidth, bool embedded,
+        bool listRow = false) {
+        float inset = embedded ? 24f : listRow ? 0f : 12f;
         float width = embedded
             ? Math.Max(80f, rowWidth - RowTextOffset - 456f)
-            : Math.Max(80f, rowWidth - inset * 2f - 38f);
-        return MaterialTextUtil.WrapLines(text, width, 0.25f, 4);
+            : Math.Max(80f, rowWidth - inset * 2f - 62f);
+        return MaterialTextUtil.WrapLines(text, width, DescriptionScale, 4);
     }
 
     private static string ItemKey(TextMenu.Item item) =>
