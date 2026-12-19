@@ -1761,7 +1761,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
 
     private void UpdateCompositeMouse(ModOptionsLayout layout, TextMenu.Item root, TextMenu.Item active,
         MaterialRect body, Vector2 mouse) {
-        if (!MaterialTouch.WasMoved || MaterialTouch.WheelDelta != 0) return;
+        if ((!MaterialTouch.WasMoved && !MaterialTouch.PressedLeftButton)
+            || MaterialTouch.WheelDelta != 0) return;
         if (CompositeCurrent(active) is TextMenuExt.TextBox { Typing: true } textBox) {
             if (!MaterialTouch.PressedLeftButton) return;
             textBox.StopTyping();
