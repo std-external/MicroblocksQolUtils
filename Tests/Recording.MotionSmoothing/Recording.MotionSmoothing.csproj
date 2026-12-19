@@ -5,7 +5,7 @@
     <CelesteRoot Condition="'$(CelesteRoot)' == ''">C:/SteamLibrary/steamapps/common/Celeste</CelesteRoot>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../Source/RecordingMotionSmoothing.cs" Link="RecordingMotionSmoothing.cs" />
+    <Compile Include="../../Source/Recorder/RecordingMotionSmoothing.cs" Link="RecordingMotionSmoothing.cs" />
     <Reference Include="Celeste"><HintPath>$(CelesteRoot)/Celeste.dll</HintPath></Reference>
     <Reference Include="FNA"><HintPath>$(CelesteRoot)/FNA.dll</HintPath></Reference>
     <Reference Include="Mono.Cecil"><HintPath>$(CelesteRoot)/Mono.Cecil.dll</HintPath></Reference>
