@@ -2183,17 +2183,17 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         // popup does not read it as a cancel on the next frame.
         ConsumeCompositeButton(Input.Pause);
         if (compositePopupItem != item) CloseCompositePopup(playSound: false);
-        if (!IsExpandedComposite(item)) {
-            item.ConfirmPressed();
-            item.OnPressed?.Invoke();
-        }
+        bool expanded = IsExpandedComposite(item);
         if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
             // The header is itself a selectable value; start focus there rather than
             // on the first child, including when the current menu has no items.
-            CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
+            if (expanded) CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
             optionSubMenu.Selection = -1;
             optionSubMenu.Focused = true;
+        } else if (!expanded) {
+            item.ConfirmPressed();
         }
+        if (!expanded) item.OnPressed?.Invoke();
         if (IsExpandedComposite(item)) AdoptCompositePopup(item);
     }
 
