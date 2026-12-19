@@ -1818,10 +1818,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     private static void AdjustCompositeControl(TextMenu.Item item, MaterialRect row, Vector2 mouse) {
-        if (!TryGetCompositeRightControl(item, row, mouse, out bool left)) {
-            item.RightPressed();
-            return;
-        }
+        if (!TryGetCompositeRightControl(item, row, mouse, out bool left)) return;
         if (left) item.LeftPressed();
         else item.RightPressed();
     }
