@@ -214,18 +214,4 @@ public sealed partial class MaterialChapterSelect {
             lines[^1] = MaterialTextUtil.Ellipsize(lines[^1] + "…", maxWidth, scale);
         return lines;
     }
-
-    private static string UiText(string key, string fallback) {
-        string value = Dialog.Clean(key);
-        return string.IsNullOrWhiteSpace(value) || value == key ? fallback : value;
-    }
-
-    /// <summary>Dialog lookup that preserves <c>{0}</c> placeholders;
-    /// <see cref="Dialog.Clean"/> strips them.</summary>
-    private static string UiTextFormat(string key, string fallback) {
-        string value = Dialog.Has(key) ? Dialog.Get(key) : "";
-        return string.IsNullOrWhiteSpace(value) || value == key || value == $"[{key}]"
-            ? fallback
-            : value;
-    }
 }

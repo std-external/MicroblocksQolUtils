@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Microsoft.Xna.Framework.Graphics;
 using Monocle;
 
@@ -10,6 +11,17 @@ namespace Celeste.Mod.MicroblocksQolUtils;
 /// overlay use the same typography hierarchy, surfaces, focus state and AA geometry.
 /// </summary>
 internal static class MaterialUiKit {
+    public static void SetTextInputRectangle(MaterialRect rect) {
+        float xScale = Engine.ViewWidth / 1920f;
+        float yScale = Engine.ViewHeight / 1080f;
+        TextInputEXT.SetInputRectangle(new Rectangle(
+            (int)(rect.X * xScale),
+            (int)(rect.Y * yScale),
+            Math.Max(1, (int)(rect.Width * xScale)),
+            Math.Max(1, (int)(rect.Height * yScale))
+        ));
+    }
+
     public static void Icon(
         string name,
         Vector2 center,

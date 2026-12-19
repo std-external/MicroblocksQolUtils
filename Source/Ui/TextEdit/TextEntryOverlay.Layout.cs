@@ -23,19 +23,8 @@ internal sealed partial class TextEntryOverlay {
     private readonly record struct Key(string Label, char Character, KeyAction Action, string Hint = "",
         float Weight = 1f);
 
-    private string PageHint() => UiText("microblocks_qol_text_entry_hint",
+    private string PageHint() => UiText.Get("microblocks_qol_text_entry_hint",
         "Stick: select · A: type · B: cancel · Up: field");
-
-    private static void SetTextInputRectangle(MaterialRect rect) {
-        float xScale = Engine.ViewWidth / 1920f;
-        float yScale = Engine.ViewHeight / 1080f;
-        TextInputEXT.SetInputRectangle(new Rectangle(
-            (int)(rect.X * xScale),
-            (int)(rect.Y * yScale),
-            Math.Max(1, (int)(rect.Width * xScale)),
-            Math.Max(1, (int)(rect.Height * yScale))
-        ));
-    }
 
     private MaterialRect FieldRect(MaterialRect panel) =>
         new(panel.X + PanelInset, panel.Y + FieldOffsetY, panel.Width - PanelInset * 2f,
@@ -119,32 +108,12 @@ internal sealed partial class TextEntryOverlay {
     private static int Wrap(int value, int count) =>
         count <= 0 ? 0 : (value % count + count) % count;
 
-    private static string UiText(string key, string fallback) {
-        string value = Dialog.Clean(key);
-        return string.IsNullOrWhiteSpace(value)
-               || value == key
-               || value == $"{{{key}}}"
-            ? fallback
-            : value;
-    }
-
-    /// <summary>Dialog lookup that preserves <c>{0}</c>-style placeholders;
-    /// <see cref="Dialog.Clean"/> strips them.</summary>
-    private static string UiTextFormat(string key, string fallback) {
-        string value = Dialog.Has(key) ? Dialog.Get(key) : "";
-        return string.IsNullOrWhiteSpace(value)
-               || value == key
-               || value == $"[{key}]"
-            ? fallback
-            : value;
-    }
-
     /// <summary>The localized error reason, or null when valid.</summary>
     private string? ErrorMessage() => error switch {
         { Kind: TextEditErrorKind.TooShort } current => string.Format(
-            UiTextFormat("microblocks_qol_modoptions_error_min_length", "至少需要 {0} 个字符"),
+            UiText.Format("microblocks_qol_modoptions_error_min_length", "至少需要 {0} 个字符"),
             current.MinLength),
-        { Kind: TextEditErrorKind.SaveFailed } => UiText("microblocks_qol_modoptions_error_save", "保存失败"),
+        { Kind: TextEditErrorKind.SaveFailed } => UiText.Get("microblocks_qol_modoptions_error_save", "保存失败"),
         _ => null
     };
 }
