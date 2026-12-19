@@ -11,7 +11,7 @@ using MonoMod.RuntimeDetour;
 namespace Celeste.Mod.MicroblocksQolUtils;
 
 /// <summary>Material replacement for Everest's module options page.</summary>
-public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcrylicOverlay {
+public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcrylicOverlay, IMaterialCursorOverlay {
     private const float ScreenWidth = 1920f;
     private const float ScreenHeight = 1080f;
     private const float TabHeight = MaterialSplitPageLayout.TabHeight;
@@ -19,16 +19,19 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private const float RowGap = 10f;
     private const float StandardRowHeight = 78f;
     private const float DescribedTitleHeight = 48f;
-    private const float DescriptionLineHeight = 23f;
-    private const float DescriptionTopPadding = 0f;
-    private const float DescriptionBottomPadding = 12f;
+    private const float DescriptionLineHeight = 28f;
+    private const float DescriptionScale = 0.32f;
+    private const float DescriptionTopPadding = 8f;
+    private const float DescriptionBottomPadding = 8f;
     private const float RowTextOffset = 58f;
     // Error text uses a lighter tone than the border.
     private static readonly Color ErrorTextColor = new(255, 180, 171);
+    private static readonly Color PaletteSeed = new(126, 99, 184);
     private const float DropdownItemHeight = 46f;
     private const int DropdownMaxVisibleItems = 8;
     private const int SearchTextLimit = 80;
     private const float CompositePopupHorizontalPadding = 48f;
+    private const float CompositePopupDescriptionGap = 14f;
     // Rate-limit the tick audio when adjusting slider.
     private const float SliderAudioInterval = 0.08f;
 
@@ -64,6 +67,12 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private static readonly FieldInfo? stringExitField =
         typeof(OuiModOptionString).GetField("OnExit",
             BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? submenuEnterOnSelectField =
+        typeof(TextMenuExt.SubMenu).GetField("enterOnSelect",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? optionSubMenuLastDirField =
+        typeof(TextMenuExt.OptionSubMenu).GetField("lastDir",
+            BindingFlags.Instance | BindingFlags.NonPublic);
 
     private readonly List<ModTab> tabs = [];
     private readonly List<ModTab> sourceTabs = [];
@@ -89,13 +98,14 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private float inputDelay;
     internal bool AcceptsTouch => Visible && Active && display && inputDelay <= 0 && ease > 0.99f
         && (pauseLevel is not null || Selected && Focused);
-    private string TouchContext => $"mods:{selectedTab}:{tabSearch.Text}:{settingSearch.Text}:{dropdownItem?.GetHashCode()}:{compositePopupItem?.GetHashCode()}";
+    private string TouchContext => $"mods:{selectedTab}:{tabSearch.Text}:{settingSearch.Text}:{IdentityHash(dropdownItem)}:{CompositeTouchKey()}";
     private CloseDestination closeDestination;
     private bool saveStarted;
     private string? savedTabId;
     private int savedItemOrdinal = -1;
     private TextMenu.Item? dropdownItem;
     private TextMenu.Item? compositePopupItem;
+    private PopupDescriptionLayout? popupDescriptionLayout;
     private TextMenu.Item? draggedSlider;
     private int keyboardSliderDirection;
     private float keyboardSliderHold;
@@ -139,6 +149,11 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
     }
 
+    internal static MaterialModOptions? ActiveLevelPage =>
+        activeLevelPage is { Visible: true } ? activeLevelPage : null;
+
+    private static MaterialModOptions? activeLevelPage;
+
     public MaterialModOptions() {
         Tag = Tags.HUD | Tags.PauseUpdate | Tags.TransitionUpdate;
     }
@@ -168,6 +183,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
 
     public static void Unload() {
         Everest.Events.Level.OnCreatePauseMenuButtons -= ReplacePauseMenuButton;
+        activeLevelPage = null;
         gotoRoutineHook?.Dispose();
         gotoRoutineHook = null;
         hookFailed = false;
@@ -205,6 +221,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     public override void Added(Scene scene) {
         base.Added(scene);
         if (pauseLevel is null) return;
+        activeLevelPage = this;
         Visible = true;
         display = true;
         ease = 0f;
@@ -215,6 +232,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     public override void Removed(Scene scene) {
+        if (ReferenceEquals(activeLevelPage, this)) activeLevelPage = null;
         SetSearchTarget(SearchTarget.None);
         EndInlineEdit();
         CloseTextEntry();
@@ -277,7 +295,17 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             skipClickAfterInlineExit = true;
         }
         bool acceptsInput = pauseLevel is not null || Selected && Focused;
-        if (acceptsInput && inputDelay <= 0f && dropdownItem is null && compositePopupItem is null
+        if (compositePopupItem is not null) {
+            CancelSliderDrag();
+            menu.Focused = false;
+            if (!acceptsInput || inputDelay > 0f) {
+                UpdateMenuWithoutCompositeInput();
+                return;
+            }
+            UpdateCompositePopup(layout);
+            return;
+        }
+        if (acceptsInput && inputDelay <= 0f && dropdownItem is null
             && !skipClickAfterInlineExit && UpdateSearchInput(layout)) {
             CancelSliderDrag();
             menu.Focused = false;
@@ -307,12 +335,6 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         if (dropdownItem is not null) {
             CancelSliderDrag();
             UpdateDropdown(layout);
-            return;
-        }
-        if (compositePopupItem is not null) {
-            CancelSliderDrag();
-            menu.Focused = false;
-            UpdateCompositePopup(layout);
             return;
         }
 
@@ -388,6 +410,10 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         UpdateMouse(layout);
         int previousSelection = menu.Selection;
         if (rangeHandled) menu.Focused = false;
+        if (menu.Current is TextMenuExt.OptionSubMenu) {
+            ConsumeCompositeButton(Input.MenuLeft);
+            ConsumeCompositeButton(Input.MenuRight);
+        }
         menu.Update();
         if (rangeHandled) menu.Focused = true;
         if (menu.Current is { } expanded && IsCompositeMenu(expanded) && IsExpandedComposite(expanded)) {
@@ -408,7 +434,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         if (!Visible || ease <= 0f || menu is null) return;
         float alpha = Ease.CubeOut(ease);
         ModOptionsLayout layout = ModOptionsLayout.Create(1f - alpha);
-        MaterialPalette palette = MaterialPalette.FromSeed(new Color(126, 99, 184));
+        MaterialPalette palette = MaterialPalette.FromSeed(PaletteSeed);
         Draw.Rect(0f, 0f, ScreenWidth, ScreenHeight, palette.Scrim * (0.90f * alpha));
 
         MaterialSplitPageChrome.RenderHeader(layout.Header, "extension",
@@ -423,6 +449,12 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         RenderRows(layout, palette, alpha);
         if (dropdownItem is not null) RenderDropdown(layout, palette, alpha);
         if (compositePopupItem is not null) RenderCompositePopup(layout, palette, alpha);
+    }
+
+    void IMaterialCursorOverlay.RenderCursorOverlay() {
+        if (!Visible || ease <= 0f || menu is null || textEntry is not null) return;
+        float alpha = Ease.CubeOut(ease);
+        MaterialPalette palette = MaterialPalette.FromSeed(PaletteSeed);
         MaterialUiKit.Cursor(MaterialTouch.Position, palette, alpha);
     }
 
@@ -1279,8 +1311,15 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         List<RowEntry> rows = [];
         if (tabs.Count == 0 || !FilteredTabIndices().Contains(selectedTab)) return rows;
         ModTab tab = tabs[selectedTab];
+        bool hasOwner = false;
         foreach (TextMenu.Item item in tab.Items) {
-            if (item is TextMenuExt.EaseInSubHeaderExt || !item.Visible) continue;
+            if (item is TextMenuExt.EaseInSubHeaderExt description) {
+                if (!hasOwner && description.Title.Length > 0 && description.Alpha > 0.01f)
+                    rows.Add(new RowEntry(description, null));
+                continue;
+            }
+            hasOwner = true;
+            if (!item.Visible) continue;
             rows.Add(new RowEntry(item, SelectDescription(SourceTabFor(item, tab), item)));
         }
         return rows;
@@ -1634,18 +1673,10 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     private void UpdateCompositePopup(ModOptionsLayout layout) {
-        TextMenu.Item? item = compositePopupItem;
-        if (menu is null || item is null || !item.Visible || !IsCompositeMenu(item)
-            || !IsExpandedComposite(item)) {
+        TextMenu.Item? root = compositePopupItem;
+        if (menu is null || root is null || !root.Visible || !IsCompositeMenu(root)
+            || !IsPopupCompositeOpen(root)) {
             ReleaseCompositePopup();
-            return;
-        }
-
-        if (!Input.MenuConfirm.Pressed
-            && (Input.MenuCancel.Pressed || Input.ESC.Pressed
-                || MInput.Keyboard.Pressed(Keys.Escape))) {
-            ConsumeCompositePopupCancelInput();
-            CloseCompositePopup();
             return;
         }
 
@@ -1659,76 +1690,580 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
         if (MaterialTouch.PressedLeftButton && (close.Contains(mouse) || !popup.Contains(mouse))) {
             CloseCompositePopup();
+            ConsumeCompositePopupInput();
             return;
         }
 
-        menu.Update();
-        if (!IsExpandedComposite(item)) {
-            ReleaseCompositePopup();
+        TextMenu.Item active = ActiveComposite(root);
+        if (!IsCompositeTyping(active)) {
+            UpdateCompositeKeyboard(active);
+            if (compositePopupItem is null) {
+                ConsumeCompositePopupInput();
+                return;
+            }
+            active = ActiveComposite(root);
+        }
+
+        UpdateCompositeMouse(layout, root, active, body, mouse);
+        if (compositePopupItem is null) {
+            ConsumeCompositePopupInput();
             return;
         }
-        EnsureCompositePopupSelectionVisible(layout, item);
+
+        UpdateMenuWithoutCompositeInput();
+        if (menu is null) {
+            ConsumeCompositePopupInput();
+            return;
+        }
+
+        active = ActiveComposite(root);
+        if (!IsPopupCompositeOpen(root)) {
+            ReleaseCompositePopup();
+            ConsumeCompositePopupInput();
+            return;
+        }
+        if (CompositeTextCancelPressed()
+            && CompositeCurrent(active) is TextMenuExt.TextBox { Typing: true } textBox) {
+            textBox.StopTyping();
+        }
+        EnsureCompositePopupSelectionVisible(layout, root);
+        ConsumeCompositePopupInput();
+    }
+
+    private void UpdateCompositeKeyboard(TextMenu.Item active) {
+        bool confirm = CompositeConfirmPressed();
+        if (!confirm && CompositeCancelPressed()) {
+            CloseActiveCompositeLevel();
+            return;
+        }
+        if (Input.MenuDown.Pressed && ShouldMoveComposite(active, 1, Input.MenuDown.Repeating))
+            MoveCompositeSelection(active, 1);
+        else if (Input.MenuUp.Pressed && ShouldMoveComposite(active, -1, Input.MenuUp.Repeating))
+            MoveCompositeSelection(active, -1);
+
+        TextMenu.Item? current = CompositeCurrent(active);
+        if (current is null && active is TextMenuExt.OptionSubMenu optionSubMenu) {
+            if (Input.MenuLeft.Pressed) ChangeOptionSubMenu(optionSubMenu, -1);
+            if (Input.MenuRight.Pressed) ChangeOptionSubMenu(optionSubMenu, 1);
+            if (confirm) ConfirmCompositeItem(optionSubMenu);
+            if (Input.MenuJournal.Pressed && optionSubMenu.OnAltPressed is not null)
+                optionSubMenu.OnAltPressed();
+            return;
+        }
+        if (current is null) return;
+        if (Input.MenuLeft.Pressed) current.LeftPressed();
+        if (Input.MenuRight.Pressed) current.RightPressed();
+        if (confirm) {
+            ConfirmCompositeItem(current);
+        }
+        if (Input.MenuJournal.Pressed && current.OnAltPressed is not null) current.OnAltPressed();
+    }
+
+    private void UpdateCompositeMouse(ModOptionsLayout layout, TextMenu.Item root, TextMenu.Item active,
+        MaterialRect body, Vector2 mouse) {
+        if ((!MaterialTouch.WasMoved && !MaterialTouch.PressedLeftButton)
+            || MaterialTouch.WheelDelta != 0) return;
+        if (CompositeCurrent(active) is TextMenuExt.TextBox { Typing: true } textBox) {
+            if (!MaterialTouch.PressedLeftButton) return;
+            textBox.StopTyping();
+        }
+        if (!body.Contains(mouse)) return;
+        CompositePlacement? hit = null;
+        foreach (CompositePlacement placement in CompositePlacements(layout, root)) {
+            if (!placement.Rect.Contains(mouse)) continue;
+            if (ReferenceEquals(placement.Container, active)) {
+                hit = placement;
+                break;
+            }
+            hit ??= placement;
+        }
+        if (hit is not { } target) return;
+        if (!ReferenceEquals(target.Container, active)) {
+            FocusCompositeContainer(root, target.Container);
+            if (!ReferenceEquals(target.Container, ActiveComposite(root))) return;
+        }
+        SetCompositeSelection(target.Container, target.Index, animate: true);
+        if (!MaterialTouch.PressedLeftButton) return;
+        ActivateCompositeItem(target.Item, target.Rect, mouse);
+    }
+
+    private void ActivateCompositeItem(TextMenu.Item item, MaterialRect row, Vector2 mouse) {
+        if (item.Disabled) {
+            Audio.Play("event:/ui/main/button_invalid");
+            return;
+        }
+        if (TryGetOption(item, out OptionSnapshot option)) {
+            if (option.Kind == OptionKind.Switch) ConfirmCompositeItem(item);
+            else AdjustCompositeControl(item, row, mouse);
+            return;
+        }
+        if (TryGetIntSlider(item, out _)) {
+            AdjustCompositeControl(item, row, mouse);
+            return;
+        }
+        if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
+            if (TryGetCompositeRightControl(item, row, mouse, out bool left)) {
+                ChangeOptionSubMenu(optionSubMenu, left ? -1 : 1);
+            } else {
+                ConfirmCompositeItem(item);
+            }
+            return;
+        }
+        ConfirmCompositeItem(item);
+    }
+
+    private static void ConfirmCompositeItem(TextMenu.Item item) {
+        item.ConfirmPressed();
+        item.OnPressed?.Invoke();
+    }
+
+    private static void AdjustCompositeControl(TextMenu.Item item, MaterialRect row, Vector2 mouse) {
+        if (!TryGetCompositeRightControl(item, row, mouse, out bool left)) return;
+        if (left) item.LeftPressed();
+        else item.RightPressed();
+    }
+
+    private static bool TryGetCompositeRightControl(TextMenu.Item item, MaterialRect row, Vector2 mouse,
+        out bool left) {
+        float rightWidth = Math.Max(item.RightWidth(), 60f);
+        float controlLeft = row.Right - rightWidth;
+        left = mouse.X < (controlLeft + row.Right) * 0.5f;
+        return mouse.X >= controlLeft && mouse.X <= row.Right;
+    }
+
+    private List<CompositePlacement> CompositePlacements(ModOptionsLayout layout, TextMenu.Item root) {
+        List<CompositePlacement> placements = [];
+        if (menu is null) return placements;
+        MaterialRect body = CompositePopupBody(layout);
+        float renderWidth = Math.Min(menu.Width,
+            Math.Max(320f, body.Width - CompositePopupHorizontalPadding * 2f));
+        float left = body.X + Math.Max(18f, (body.Width - renderWidth) / 2f);
+        float rootHeight = root.Height();
+        float itemHeight = Math.Max(ActiveFont.LineHeight, rootHeight);
+        float top = body.Y - compositePopupScroll.Offset + (itemHeight - rootHeight) * 0.5f;
+        AppendCompositePlacements(root, left, top, renderWidth, placements);
+        return placements;
+    }
+
+    private static void AppendCompositePlacements(TextMenu.Item container, float left, float top,
+        float renderWidth, List<CompositePlacement> placements) {
+        if (!TryGetCompositeList(container, out float titleHeight, out float spacing, out float indent,
+                out List<TextMenu.Item> items)) return;
+        if (container is TextMenuExt.OptionSubMenu headerOption && headerOption.Hoverable) {
+            placements.Add(new CompositePlacement(container, container, -1,
+                new MaterialRect(left, top, renderWidth, titleHeight)));
+        }
+        float x = left + indent;
+        float y = top + titleHeight + spacing;
+        float startY = y;
+        float visibleLimit = container is TextMenuExt.OptionSubMenu optionSubMenu
+            ? optionSubMenu.MenuHeight
+            : float.PositiveInfinity;
+        for (int index = 0; index < items.Count; index++) {
+            TextMenu.Item child = items[index];
+            if (!child.Visible) continue;
+            float height = child.Height();
+            if (y + height * 0.5f - startY >= visibleLimit) {
+                y += height + spacing;
+                continue;
+            }
+            if (child.Hoverable) {
+                float clickHeight = IsCompositeMenu(child) ? CompositeTitleHeight(child) : height;
+                placements.Add(new CompositePlacement(container, child, index,
+                    new MaterialRect(x, y, renderWidth, clickHeight)));
+            }
+            if (child is TextMenuExt.OptionSubMenu
+                || (child is TextMenuExt.SubMenu submenu && submenu.ItemsVisible)) {
+                AppendCompositePlacements(child, x, y, renderWidth, placements);
+            }
+            y += height + spacing;
+        }
+    }
+
+    private static float CompositeTitleHeight(TextMenu.Item item) => item switch {
+        TextMenuExt.SubMenu submenu => submenu.TitleHeight,
+        TextMenuExt.OptionSubMenu optionSubMenu => optionSubMenu.TitleHeight,
+        _ => item.Height()
+    };
+
+    private static void FocusCompositeContainer(TextMenu.Item root, TextMenu.Item target) {
+        List<TextMenu.Item> targetPath = [];
+        if (!FindCompositePath(root, target, targetPath)) return;
+        List<TextMenu.Item> all = [];
+        CollectCompositeItems(root, all);
+        foreach (TextMenu.Item item in all) {
+            if (!targetPath.Any(pathItem => ReferenceEquals(pathItem, item)))
+                CollapseCompositeItem(item, invokeLeave: true);
+        }
+        for (int index = 0; index < targetPath.Count; index++) {
+            TextMenu.Item item = targetPath[index];
+            if (index < targetPath.Count - 1) SetCompositeCurrent(item, targetPath[index + 1]);
+            if (index == targetPath.Count - 1) break;
+            SetExpandedComposite(item, false);
+            if (item is TextMenuExt.SubMenu submenu) submenu.ItemsVisible = true;
+        }
+        SetExpandedComposite(target, true);
+    }
+
+    private static void SetCompositeCurrent(TextMenu.Item container, TextMenu.Item item) {
+        if (!TryGetCompositeList(container, out _, out _, out _, out List<TextMenu.Item> items)) return;
+        int index = items.IndexOf(item);
+        if (index < 0) return;
+        TextMenu.Item? previous = CompositeCurrent(container);
+        if (ReferenceEquals(previous, item)) return;
+        previous?.OnLeave?.Invoke();
+        if (container is TextMenuExt.SubMenu submenu) submenu.Selection = index;
+        else if (container is TextMenuExt.OptionSubMenu optionSubMenu) optionSubMenu.Selection = index;
+    }
+
+    private static bool FindCompositePath(TextMenu.Item current, TextMenu.Item target,
+        List<TextMenu.Item> path) {
+        if (!IsCompositeMenu(current)) return false;
+        path.Add(current);
+        if (ReferenceEquals(current, target)) return true;
+        if (TryGetCompositeList(current, out _, out _, out _, out List<TextMenu.Item> items)) {
+            foreach (TextMenu.Item child in items) {
+                if (IsCompositeMenu(child) && FindCompositePath(child, target, path)) return true;
+            }
+        }
+        path.RemoveAt(path.Count - 1);
+        return false;
+    }
+
+    private void UpdateMenuWithoutCompositeInput() {
+        if (menu is null || compositePopupItem is null) return;
+        menu.Focused = false;
+        List<TextMenu.Item> composites = [];
+        CollectCompositeItems(compositePopupItem, composites);
+        List<(TextMenu.Item Item, bool Focused)> saved = [];
+        foreach (TextMenu.Item item in composites) {
+            saved.Add((item, IsExpandedComposite(item)));
+            SetExpandedComposite(item, false);
+        }
+        try {
+            menu.Update();
+        } finally {
+            foreach ((TextMenu.Item item, bool focused) in saved)
+                SetExpandedComposite(item, focused);
+            popupDescriptionLayout = null;
+        }
+    }
+
+    private static void CollectCompositeItems(TextMenu.Item item, List<TextMenu.Item> result) {
+        if (!IsCompositeMenu(item)) return;
+        result.Add(item);
+        if (item is TextMenuExt.SubMenu submenu) {
+            foreach (TextMenu.Item child in submenu.Items) CollectCompositeItems(child, result);
+        } else if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
+            foreach (Tuple<string, List<TextMenu.Item>> menu in optionSubMenu.Menus)
+                foreach (TextMenu.Item child in menu.Item2) CollectCompositeItems(child, result);
+        }
+    }
+
+    private static void StopCompositeTextInput(TextMenu.Item item) {
+        if (item is TextMenuExt.TextBox { Typing: true } textBox) textBox.StopTyping();
+        if (item is TextMenuExt.SubMenu submenu) {
+            foreach (TextMenu.Item child in submenu.Items) StopCompositeTextInput(child);
+        } else if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
+            foreach (Tuple<string, List<TextMenu.Item>> menu in optionSubMenu.Menus)
+                foreach (TextMenu.Item child in menu.Item2) StopCompositeTextInput(child);
+        }
+    }
+
+    private static bool IsPopupCompositeOpen(TextMenu.Item root) {
+        TextMenu.Item container = root;
+        while (true) {
+            if (IsExpandedComposite(container)) return true;
+            if (CompositeCurrent(container) is not { } current
+                || !IsCompositeMenu(current)
+                || !IsCompositeOpen(current)) return false;
+            container = current;
+        }
+    }
+
+    private static List<TextMenu.Item> CompositeFocusPath(TextMenu.Item root) {
+        List<TextMenu.Item> path = [root];
+        TextMenu.Item container = root;
+        while (CompositeCurrent(container) is { } current
+               && IsCompositeMenu(current)
+               && IsCompositeOpen(current)) {
+            path.Add(current);
+            container = current;
+        }
+        return path;
+    }
+
+    private static TextMenu.Item ActiveComposite(TextMenu.Item root) => CompositeFocusPath(root)[^1];
+
+    private static bool IsCompositeOpen(TextMenu.Item container) {
+        if (IsExpandedComposite(container)) return true;
+        if (container is TextMenuExt.SubMenu { ItemsVisible: false }) return false;
+        return CompositeCurrent(container) is { } current
+            && IsCompositeMenu(current)
+            && IsCompositeOpen(current);
+    }
+
+    private static TextMenu.Item? CompositeCurrent(TextMenu.Item container) => container switch {
+        TextMenuExt.SubMenu submenu => submenu.Current,
+        TextMenuExt.OptionSubMenu optionSubMenu when optionSubMenu.CurrentMenu is not null
+            => optionSubMenu.Current,
+        _ => null
+    };
+
+    private static bool IsCompositeTyping(TextMenu.Item container) =>
+        CompositeCurrent(container) is TextMenuExt.TextBox { Typing: true };
+
+    private static bool CompositeConfirmPressed() =>
+        Input.MenuConfirm.Pressed
+        || MInput.Keyboard.Pressed(Keys.Enter)
+        || MInput.Keyboard.Pressed(Keys.Space);
+
+    private static bool CompositeCancelPressed() =>
+        Input.MenuCancel.Pressed
+        || Input.ESC.Pressed
+        || MInput.Keyboard.Pressed(Keys.Escape)
+        || Input.Pause.Pressed;
+
+    private static bool CompositeTextCancelPressed() =>
+        Input.ESC.Pressed
+        || MInput.Keyboard.Pressed(Keys.Escape)
+        || (Input.MenuCancel.Pressed && !MInput.Keyboard.Check(Keys.Back));
+
+    private static void ConsumeCompositePopupInput() {
+        ConsumeCompositeButton(Input.MenuLeft);
+        ConsumeCompositeButton(Input.MenuRight);
+        ConsumeCompositeButton(Input.MenuUp);
+        ConsumeCompositeButton(Input.MenuDown);
+        ConsumeCompositeButton(Input.MenuConfirm);
+        ConsumeCompositeButton(Input.MenuCancel);
+        ConsumeCompositeButton(Input.MenuJournal);
+        ConsumeCompositeButton(Input.ESC);
+        ConsumeCompositeButton(Input.Pause);
+    }
+
+    private static void ConsumeCompositeButton(VirtualButton button) {
+        if (button is null) return;
+        button.ConsumePress();
+        button.ConsumeBuffer();
+    }
+
+    private static bool ShouldMoveComposite(TextMenu.Item container, int direction, bool repeating) {
+        if (!repeating) return true;
+        if (container is TextMenuExt.SubMenu submenu) {
+            if (SubMenuEntersOnSelect(submenu)) return true;
+            return direction > 0
+                ? submenu.Selection != submenu.LastPossibleSelection
+                : submenu.Selection != submenu.FirstPossibleSelection;
+        }
+        if (container is TextMenuExt.OptionSubMenu optionSubMenu) {
+            List<int> entries = OptionSubMenuEntries(optionSubMenu);
+            if (entries.Count == 0) return false;
+            return direction > 0
+                ? optionSubMenu.Selection != entries[^1]
+                : optionSubMenu.Selection != entries[0];
+        }
+        return false;
+    }
+
+    private static bool SubMenuEntersOnSelect(TextMenuExt.SubMenu submenu) =>
+        submenuEnterOnSelectField?.GetValue(submenu) is true;
+
+    private static List<int> OptionSubMenuEntries(TextMenuExt.OptionSubMenu optionSubMenu) {
+        List<int> entries = [];
+        if (optionSubMenu.Hoverable) entries.Add(-1);
+        if (optionSubMenu.CurrentMenu is { } items) {
+            for (int index = 0; index < items.Count; index++) {
+                if (items[index].Hoverable) entries.Add(index);
+            }
+        }
+        return entries;
+    }
+
+    private static void MoveCompositeSelection(TextMenu.Item container, int direction) {
+        if (container is TextMenuExt.SubMenu submenu) {
+            if (!submenu.Items.Any(item => item.Hoverable)) return;
+            submenu.MoveSelection(direction, wiggle: true);
+        } else if (container is TextMenuExt.OptionSubMenu optionSubMenu) {
+            MoveOptionSubMenuSelection(optionSubMenu, direction);
+        }
+    }
+
+    private static void MoveOptionSubMenuSelection(TextMenuExt.OptionSubMenu optionSubMenu, int direction) {
+        if (optionSubMenu.CurrentMenu is not { } items) return;
+        List<int> entries = OptionSubMenuEntries(optionSubMenu);
+        if (entries.Count == 0) return;
+        int position = entries.IndexOf(optionSubMenu.Selection);
+        if (position < 0) position = 0;
+        int next = position + Math.Sign(direction);
+        if (entries.Count > 2) next = (next % entries.Count + entries.Count) % entries.Count;
+        else next = Math.Clamp(next, 0, entries.Count - 1);
+        if (next == position) return;
+
+        CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
+        int selection = entries[next];
+        optionSubMenu.Selection = selection;
+        if (selection >= 0) {
+            TextMenu.Item target = items[selection];
+            target.OnEnter?.Invoke();
+            target.SelectWiggler?.Start();
+        } else {
+            optionSubMenu.SelectWiggler?.Start();
+        }
+        Audio.Play(direction > 0 ? "event:/ui/main/rollover_down" : "event:/ui/main/rollover_up");
+    }
+
+    private static void ChangeOptionSubMenu(TextMenuExt.OptionSubMenu optionSubMenu, int direction) {
+        if (direction < 0) {
+            if (optionSubMenu.MenuIndex <= 0) return;
+            Audio.Play("event:/ui/main/button_toggle_off");
+            optionSubMenu.MenuIndex--;
+        } else {
+            if (optionSubMenu.MenuIndex >= optionSubMenu.Menus.Count - 1) return;
+            Audio.Play("event:/ui/main/button_toggle_on");
+            optionSubMenu.MenuIndex++;
+        }
+        optionSubMenuLastDirField?.SetValue(optionSubMenu, direction < 0 ? -1 : 1);
+        optionSubMenu.ValueWiggler?.Start();
+        if (optionSubMenu.Selection >= 0) optionSubMenu.FirstSelection();
+        optionSubMenu.OnValueChange?.Invoke(optionSubMenu.MenuIndex);
+    }
+
+    private static bool SetCompositeSelection(TextMenu.Item container, int index, bool animate) {
+        if (container is TextMenuExt.OptionSubMenu optionSubMenu && index < 0) {
+            if (optionSubMenu.Selection < 0) return false;
+            CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
+            optionSubMenu.Selection = -1;
+            if (animate) optionSubMenu.SelectWiggler?.Start();
+            return true;
+        }
+        if (!TryGetCompositeList(container, out _, out _, out _, out List<TextMenu.Item> items)) return false;
+        if (index < 0 || index >= items.Count) return false;
+        TextMenu.Item target = items[index];
+        if (!target.Hoverable) return false;
+        TextMenu.Item? previous = CompositeCurrent(container);
+        if (ReferenceEquals(previous, target)) return false;
+        previous?.OnLeave?.Invoke();
+        if (container is TextMenuExt.SubMenu submenu) submenu.Selection = index;
+        else if (container is TextMenuExt.OptionSubMenu selectedOption) selectedOption.Selection = index;
+        target.OnEnter?.Invoke();
+        if (animate) target.SelectWiggler?.Start();
+        return true;
+    }
+
+    private static bool TryGetCompositeList(TextMenu.Item container, out float titleHeight,
+        out float spacing, out float indent, out List<TextMenu.Item> items) {
+        if (container is TextMenuExt.SubMenu submenu) {
+            titleHeight = submenu.TitleHeight;
+            spacing = submenu.ItemSpacing;
+            indent = submenu.ItemIndent;
+            items = submenu.Items;
+            return true;
+        }
+        if (container is TextMenuExt.OptionSubMenu optionSubMenu) {
+            titleHeight = optionSubMenu.TitleHeight;
+            spacing = optionSubMenu.ItemSpacing;
+            indent = optionSubMenu.ItemIndent;
+            items = optionSubMenu.CurrentMenu ?? [];
+            return true;
+        }
+        titleHeight = 0f;
+        spacing = 0f;
+        indent = 0f;
+        items = [];
+        return false;
     }
 
     private void OpenCompositePopup(TextMenu.Item item) {
         if (menu is null || item.Disabled || !IsCompositeMenu(item)) return;
         CloseDropdown(playSound: false);
+        // Enter is both Pause and our confirm key; consume its buffered press so the
+        // popup does not read it as a cancel on the next frame.
+        ConsumeCompositeButton(Input.Pause);
         if (compositePopupItem != item) CloseCompositePopup(playSound: false);
-        if (!IsExpandedComposite(item)) {
+        bool expanded = IsExpandedComposite(item);
+        if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
+            // The header is itself a selectable value; start focus there rather than
+            // on the first child, including when the current menu has no items.
+            if (expanded) CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
+            optionSubMenu.Selection = -1;
+            optionSubMenu.Focused = true;
+        } else if (!expanded) {
             item.ConfirmPressed();
-            item.OnPressed?.Invoke();
         }
+        if (!expanded) item.OnPressed?.Invoke();
         if (IsExpandedComposite(item)) AdoptCompositePopup(item);
     }
 
     private void AdoptCompositePopup(TextMenu.Item item) {
         compositePopupItem = item;
+        popupDescriptionLayout = null;
         compositePopupScroll.Reset();
         if (menu is not null) menu.Focused = false;
         EnsureCompositePopupSelectionVisible(ModOptionsLayout.Create(0f), item);
     }
 
     private void CloseCompositePopup(bool playSound = true) {
-        TextMenu.Item? item = compositePopupItem;
-        if (item is null) return;
-        if (item is TextMenuExt.SubMenu submenu) {
-            submenu.Current?.OnLeave?.Invoke();
-            submenu.Focused = false;
-            submenu.ItemsVisible = false;
-            if (menu is not null) {
-                menu.AutoScroll = submenu.AutoScroll;
-                menu.Focused = true;
-            }
-        } else if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
-            optionSubMenu.Current?.OnLeave?.Invoke();
-            optionSubMenu.Focused = false;
-            if (menu is not null) menu.Focused = true;
+        TextMenu.Item? root = compositePopupItem;
+        if (root is null) return;
+        List<TextMenu.Item> path = CompositeFocusPath(root);
+        for (int index = path.Count - 1; index >= 0; index--) {
+            SetExpandedComposite(path[index], true);
+            CollapseCompositeItem(path[index], invokeLeave: true);
         }
+        if (root is TextMenuExt.SubMenu submenu && menu is not null)
+            menu.AutoScroll = submenu.AutoScroll;
         ReleaseCompositePopup();
         if (playSound) Audio.Play("event:/ui/main/button_back");
     }
 
+    private void CloseActiveCompositeLevel(bool playSound = true) {
+        TextMenu.Item? root = compositePopupItem;
+        if (root is null) return;
+        List<TextMenu.Item> path = CompositeFocusPath(root);
+        if (path.Count > 1) {
+            CollapseCompositeItem(path[^1], invokeLeave: true);
+            SetExpandedComposite(path[^2], true);
+            if (playSound && !Input.MenuUp.Repeating && !Input.MenuDown.Repeating)
+                Audio.Play("event:/ui/main/button_back");
+            return;
+        }
+        CloseCompositePopup(playSound);
+    }
+
+    private static void CollapseCompositeItem(TextMenu.Item item, bool invokeLeave) {
+        if (item is TextMenuExt.SubMenu submenu) {
+            if (invokeLeave && submenu.Focused) CompositeCurrent(submenu)?.OnLeave?.Invoke();
+            submenu.Focused = false;
+            submenu.ItemsVisible = false;
+        } else if (item is TextMenuExt.OptionSubMenu optionSubMenu) {
+            if (invokeLeave && optionSubMenu.Focused) CompositeCurrent(optionSubMenu)?.OnLeave?.Invoke();
+            optionSubMenu.Focused = false;
+        }
+    }
+
     private void ReleaseCompositePopup() {
+        if (compositePopupItem is { } root) StopCompositeTextInput(root);
         compositePopupItem = null;
+        popupDescriptionLayout = null;
         compositePopupScroll.Reset();
         if (menu is not null) menu.Focused = searchTarget == SearchTarget.None;
     }
 
-    private void EnsureCompositePopupSelectionVisible(ModOptionsLayout layout, TextMenu.Item item) {
-        if (!TryGetCompositeContents(item, out float titleHeight, out float spacing,
-                out List<TextMenu.Item> items, out TextMenu.Item? current) || current is null) return;
-        float top = titleHeight + spacing;
-        foreach (TextMenu.Item child in items) {
-            if (!child.Visible) continue;
-            float bottom = top + child.Height();
-            if (child == current) {
-                MaterialRect body = CompositePopupBody(layout);
-                compositePopupScroll.EnsureVisible(top - 14f, bottom + 14f, body.Height,
-                    MaxCompositePopupScroll(layout));
-                return;
-            }
-            top = bottom + spacing;
+    private void EnsureCompositePopupSelectionVisible(ModOptionsLayout layout, TextMenu.Item root) {
+        TextMenu.Item active = ActiveComposite(root);
+        if (!IsExpandedComposite(active) || CompositeCurrent(active) is not { } current) return;
+        MaterialRect? target = null;
+        foreach (CompositePlacement placement in CompositePlacements(layout, root)) {
+            if (!ReferenceEquals(placement.Container, active)
+                || !ReferenceEquals(placement.Item, current)) continue;
+            target = placement.Rect;
+            break;
         }
+        if (target is not { } rect) return;
+        MaterialRect body = CompositePopupBody(layout);
+        float top = rect.Y - body.Y + compositePopupScroll.Offset;
+        compositePopupScroll.EnsureVisible(top - 14f, top + rect.Height + 14f, body.Height,
+            MaxCompositePopupScroll(layout));
     }
 
     private void RefreshExternalOverlays() {
@@ -1821,7 +2356,21 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         ];
         // Modal popups own their entire input surface. Their existing hit testing
         // handles taps/scrolls; do not expose text fields underneath the popup.
-        if (dropdownItem is not null || compositePopupItem is not null) {
+        if (compositePopupItem is { } popupRoot) {
+            MaterialRect body = CompositePopupBody(layout);
+            List<MaterialInteractionTarget> popupTargets = [
+                new MaterialInteractionTarget("mod-options.popup.close", CompositePopupCloseRect(layout))
+            ];
+            foreach (CompositePlacement placement in CompositePlacements(layout, popupRoot)) {
+                if (placement.Rect.Bottom < body.Y || placement.Rect.Y > body.Bottom) continue;
+                popupTargets.Add(new MaterialInteractionTarget(CompositePlacementKey(placement),
+                    placement.Rect));
+            }
+            MaterialTouch.Publish(this, popupTargets, TouchContext);
+            motion.Update([]);
+            return;
+        }
+        if (dropdownItem is not null) {
             MaterialTouch.Publish(this, [], TouchContext);
             motion.Update([]);
             return;
@@ -1868,6 +2417,18 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         MaterialTouch.Publish(this, targets, TouchContext);
         motion.Update(targets);
     }
+
+    private string CompositeTouchKey() {
+        if (compositePopupItem is not { } root) return "";
+        List<TextMenu.Item> path = CompositeFocusPath(root);
+        return string.Join(".", path.Select(IdentityHash));
+    }
+
+    private static string CompositePlacementKey(CompositePlacement placement) =>
+        $"mod-options.popup.{RuntimeHelpers.GetHashCode(placement.Container)}.{RuntimeHelpers.GetHashCode(placement.Item)}.{placement.Index}";
+
+    private static string IdentityHash(object? value) =>
+        value is null ? "" : RuntimeHelpers.GetHashCode(value).ToString();
 
     private void TouchSearch(SearchTarget target, string value) {
         SetSearchTarget(target);
@@ -1952,6 +2513,10 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
                 if (rect.Bottom < layout.Rows.Y || rect.Y > layout.Rows.Bottom) continue;
                 renderedAny = true;
                 bool selected = menu.Current == item && item.Hoverable;
+                if (item is TextMenuExt.EaseInSubHeaderExt standalone && placement.Description is null) {
+                    RenderDescription(standalone, rect, palette, alpha, embedded: false, listRow: true);
+                    continue;
+                }
                 if (item is TextMenu.SubHeader header) {
                     string title = MaterialTextUtil.Ellipsize(header.Title, rect.Width - 16f,
                         0.34f, UiFontWeight.Bold);
@@ -1982,7 +2547,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
                         hasDescription ? primary.Y + DescribedTitleHeight / 2f : primary.Center.Y), selected);
                 }
                 if (placement.Description is { } description) {
-                    RenderDescription(description.Title,
+                    RenderDescription(description,
                         new MaterialRect(rect.X, rect.Y + DescribedTitleHeight,
                             rect.Width, rect.Bottom - rect.Y - DescribedTitleHeight),
                         palette, alpha, embedded: true);
@@ -2258,22 +2823,31 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             enabled ? palette.OnSurface : palette.OnSurfaceVariant * 0.5f, alpha);
     }
 
-    private static void RenderDescription(string text, MaterialRect rect, MaterialPalette palette, float alpha,
-        bool embedded = false) {
-        float inset = embedded ? 24f : 12f;
-        if (!embedded) MaterialUi.RoundedRect(rect.X + inset, rect.Y, rect.Width - inset * 2f, rect.Height, 18f,
-            palette.Primary * (0.13f * alpha));
-        float contentY = rect.Y + DescriptionTopPadding;
-        float textX = embedded ? rect.X + RowTextOffset : rect.X + inset + 30f;
+    private static void RenderDescription(TextMenuExt.EaseInSubHeaderExt description,
+        MaterialRect rect, MaterialPalette palette, float alpha, bool embedded = false,
+        bool listRow = false, List<string>? lines = null) {
+        bool regular = embedded || description.TextColor == Color.Gray;
+        float descriptionAlpha = embedded ? alpha : alpha * Math.Clamp(description.Alpha, 0f, 1f);
+        if (!embedded && descriptionAlpha <= 0.001f) return;
+        Color accent = regular ? palette.Primary : Color.Lerp(description.TextColor, Color.White, 0.2f);
+        Color textColor = regular ? palette.OnSurfaceVariant : accent;
+        float inset = embedded ? 24f : listRow ? 0f : 12f;
+        float panelX = rect.X + inset;
+        float panelWidth = rect.Width - inset * 2f;
+        if (!embedded) MaterialUi.RoundedRect(panelX, rect.Y, panelWidth, rect.Height,
+            listRow ? 14f : 18f, accent * (0.13f * descriptionAlpha));
+        float textX = embedded ? rect.X + RowTextOffset : panelX + 42f;
         if (!embedded) {
-            MaterialUiKit.Icon("info", new Vector2(rect.X + inset + 12f, contentY + 12f), 17f,
-                palette.Primary, alpha, filled: true);
+            float iconY = rect.Y + DescriptionTopPadding + DescriptionLineHeight * 0.5f;
+            MaterialUiKit.Icon("info", new Vector2(panelX + 22f, iconY), 20f,
+                accent, descriptionAlpha, filled: true);
         }
-        List<string> lines = DescriptionLines(text, rect.Width, embedded);
-        float y = contentY;
-        foreach (string line in lines) {
-            MaterialUiKit.Text(line, new Vector2(textX, y), Vector2.Zero,
-                MaterialTextRole.Caption, palette.OnSurfaceVariant, alpha, scaleOverride: 0.25f);
+        List<string> renderedLines = lines ?? DescriptionLines(description.Title, rect.Width, embedded, listRow);
+        float y = rect.Y + DescriptionTopPadding;
+        foreach (string line in renderedLines) {
+            float lineCenterY = y + DescriptionLineHeight * 0.5f;
+            MaterialUiKit.Text(line, new Vector2(textX, lineCenterY), new Vector2(0f, 0.5f),
+                MaterialTextRole.Caption, textColor, descriptionAlpha, scaleOverride: DescriptionScale);
             y += DescriptionLineHeight;
         }
     }
@@ -2420,8 +2994,19 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             try {
                 float actualWidth = widthOverridden ? renderWidth : originalWidth;
                 float x = body.X + Math.Max(18f, (body.Width - actualWidth) / 2f);
+                float contentTop = body.Y - compositePopupScroll.Offset
+                    + (itemHeight - item.Height()) * 0.5f;
                 float y = body.Y - compositePopupScroll.Offset + itemHeight / 2f;
-                item.Render(new Vector2(x, y), highlighted: true);
+                bool highlighted = item is not TextMenuExt.OptionSubMenu optionSubMenu
+                    || optionSubMenu.Selection < 0;
+                item.Render(new Vector2(x, y), highlighted);
+                if (PopupDescription(layout, item) is { } description) {
+                    RenderDescription(description.Description,
+                        new MaterialRect(body.X + 24f,
+                            contentTop + item.Height() + CompositePopupDescriptionGap,
+                            description.Width, description.Height),
+                        palette, alpha, embedded: false, lines: description.Lines);
+                }
             } finally {
                 if (widthOverridden) TrySetTextMenuRenderWidth(menu, originalWidth);
             }
@@ -2467,9 +3052,31 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     }
 
     private float MaxCompositePopupScroll(ModOptionsLayout layout) {
-        if (compositePopupItem is null) return 0f;
-        return Math.Max(0f, compositePopupItem.Height() - CompositePopupBody(layout).Height);
+        if (compositePopupItem is not { } root) return 0f;
+        float rootHeight = root.Height();
+        float itemHeight = Math.Max(ActiveFont.LineHeight, rootHeight);
+        float contentHeight = (itemHeight - rootHeight) * 0.5f + rootHeight;
+        if (PopupDescription(layout, root) is { } description) {
+            contentHeight += CompositePopupDescriptionGap + description.Height;
+        }
+        return Math.Max(0f, contentHeight - CompositePopupBody(layout).Height);
     }
+
+    private PopupDescriptionLayout? PopupDescription(ModOptionsLayout layout, TextMenu.Item root) {
+        if (popupDescriptionLayout is { } cached) return cached;
+        if (tabs.Count == 0) return null;
+        TextMenuExt.EaseInSubHeaderExt? description =
+            SelectDescription(SourceTabFor(root, tabs[selectedTab]), root);
+        if (description is null) return null;
+        float width = CompositePopupDescriptionWidth(layout);
+        List<string> lines = DescriptionLines(description.Title, width, embedded: false);
+        PopupDescriptionLayout result = new(description, lines, width, DescriptionHeight(lines));
+        popupDescriptionLayout = result;
+        return result;
+    }
+
+    private static float CompositePopupDescriptionWidth(ModOptionsLayout layout) =>
+        Math.Max(160f, CompositePopupBody(layout).Width - 48f);
 
     private float MaxTabScroll(ModOptionsLayout layout) {
         int count = FilteredTabIndices().Count;
@@ -2608,53 +3215,24 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         return label.Length > 0;
     }
 
-    private static bool IsExpandedComposite(TextMenu.Item item) {
-        for (Type? type = item.GetType(); type is not null; type = type.BaseType) {
-            FieldInfo? field = type.GetField("Focused",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-            if (field?.FieldType == typeof(bool) && field.GetValue(item) is true) return true;
-        }
-        return false;
+    private static bool IsExpandedComposite(TextMenu.Item item) => item switch {
+        TextMenuExt.SubMenu submenu => submenu.Focused,
+        TextMenuExt.OptionSubMenu optionSubMenu => optionSubMenu.Focused,
+        _ => false
+    };
+
+    private static void SetExpandedComposite(TextMenu.Item item, bool focused) {
+        if (item is TextMenuExt.SubMenu submenu) submenu.Focused = focused;
+        else if (item is TextMenuExt.OptionSubMenu optionSubMenu) optionSubMenu.Focused = focused;
     }
 
     private static bool IsCompositeMenu(TextMenu.Item item) =>
         item is TextMenuExt.SubMenu or TextMenuExt.OptionSubMenu;
 
-    private static void ConsumeCompositePopupCancelInput() {
-        Input.MenuCancel.ConsumePress();
-        Input.MenuCancel.ConsumeBuffer();
-        Input.ESC.ConsumePress();
-        Input.ESC.ConsumeBuffer();
-    }
-
     private static bool TrySetTextMenuRenderWidth(TextMenu target, float width) {
         if (textMenuWidthField?.FieldType != typeof(float)) return false;
         textMenuWidthField.SetValue(target, width);
         return true;
-    }
-
-    private static bool TryGetCompositeContents(TextMenu.Item item, out float titleHeight,
-        out float spacing, out List<TextMenu.Item> items, out TextMenu.Item? current) {
-        if (item is TextMenuExt.SubMenu submenu) {
-            titleHeight = submenu.TitleHeight;
-            spacing = submenu.ItemSpacing;
-            items = submenu.Items;
-            current = submenu.Current;
-            return true;
-        }
-        if (item is TextMenuExt.OptionSubMenu optionSubMenu
-            && optionSubMenu.CurrentMenu is { } currentMenu) {
-            titleHeight = optionSubMenu.TitleHeight;
-            spacing = optionSubMenu.ItemSpacing;
-            items = currentMenu;
-            current = optionSubMenu.Current;
-            return true;
-        }
-        titleHeight = 0f;
-        spacing = 0f;
-        items = [];
-        current = null;
-        return false;
     }
 
     private static bool SetOptionIndex(TextMenu.Item item, int targetIndex, bool playSound = true) {
@@ -2868,6 +3446,8 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private static bool CanSelect(TextMenu.Item item) => item.Visible && item.Selectable;
 
     private static float RowHeight(RowEntry row, float rowWidth) {
+        if (row.Item is TextMenuExt.EaseInSubHeaderExt standalone && row.Description is null)
+            return DescriptionHeight(standalone.Title, rowWidth, embedded: false, listRow: true);
         float height = PrimaryRowHeight(row.Item);
         if (row.Description is { } description) {
             height = Math.Max(height,
@@ -2881,17 +3461,20 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         return StandardRowHeight;
     }
 
-    private static float DescriptionHeight(string text, float rowWidth, bool embedded) =>
+    private static float DescriptionHeight(string text, float rowWidth, bool embedded, bool listRow = false) =>
+        DescriptionHeight(DescriptionLines(text, rowWidth, embedded, listRow));
+
+    private static float DescriptionHeight(List<string> lines) =>
         DescriptionTopPadding
-        + Math.Max(1, DescriptionLines(text, rowWidth, embedded).Count) * DescriptionLineHeight
+        + Math.Max(1, lines.Count) * DescriptionLineHeight
         + DescriptionBottomPadding;
 
-    private static List<string> DescriptionLines(string text, float rowWidth, bool embedded) {
-        float inset = embedded ? 24f : 12f;
+    private static List<string> DescriptionLines(string text, float rowWidth, bool embedded,
+        bool listRow = false) {
         float width = embedded
             ? Math.Max(80f, rowWidth - RowTextOffset - 456f)
-            : Math.Max(80f, rowWidth - inset * 2f - 38f);
-        return MaterialTextUtil.WrapLines(text, width, 0.25f, 4);
+            : Math.Max(80f, rowWidth - (listRow ? 0f : 24f) - 62f);
+        return MaterialTextUtil.WrapLines(text, width, DescriptionScale, 4);
     }
 
     private static string ItemKey(TextMenu.Item item) =>
@@ -3032,6 +3615,20 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         TextMenu.Item Item,
         TextMenuExt.EaseInSubHeaderExt? Description,
         MaterialRect Rect
+    );
+
+    private readonly record struct CompositePlacement(
+        TextMenu.Item Container,
+        TextMenu.Item Item,
+        int Index,
+        MaterialRect Rect
+    );
+
+    private readonly record struct PopupDescriptionLayout(
+        TextMenuExt.EaseInSubHeaderExt Description,
+        List<string> Lines,
+        float Width,
+        float Height
     );
 
     private enum CloseDestination {

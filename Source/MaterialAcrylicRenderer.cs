@@ -62,6 +62,7 @@ internal static class MaterialAcrylicRenderer {
             || !settings.MaterialAcrylicBackground
             || Engine.Scene is not Scene) {
             orig(self);
+            DrawCursorOverlay(page);
             return;
         }
 
@@ -81,6 +82,7 @@ internal static class MaterialAcrylicRenderer {
             activePage = null;
             rendering = false;
         }
+        DrawCursorOverlay(page);
     }
 
     private static void RenderScene(On.Monocle.Scene.orig_Render orig, Scene self) {
@@ -185,6 +187,18 @@ internal static class MaterialAcrylicRenderer {
     private static void DrawOverlays(IMaterialAcrylicOverlay? overlay) {
         if (overlay is null || !overlay.HasOverlaysForAcrylic) return;
         DrawScreenBatch(() => overlay.RenderOverlaysAboveAcrylic());
+    }
+
+    private static void DrawCursorOverlay(IMaterialAcrylicPage? page) {
+        IMaterialCursorOverlay? cursor = page as IMaterialCursorOverlay
+            ?? MaterialModOptions.ActivePage as IMaterialCursorOverlay
+            ?? MaterialModOptions.ActiveLevelPage as IMaterialCursorOverlay;
+        if (cursor is null) return;
+        try {
+            DrawScreenBatch(cursor.RenderCursorOverlay);
+        } catch (Exception exception) {
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/MaterialAcrylic");
+        }
     }
 
     private static void DrawScreenBatch(Action render) {
