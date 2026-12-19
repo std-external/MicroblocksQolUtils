@@ -1335,15 +1335,12 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         return result;
     }
 
-    private static bool DescriptionVisible(TextMenuExt.EaseInSubHeaderExt description) =>
-        description.FadeVisible || description.Alpha > 0.01f;
-
     private static TextMenuExt.EaseInSubHeaderExt? SelectDescription(ModTab tab, TextMenu.Item owner) {
         List<TextMenuExt.EaseInSubHeaderExt> candidates = DescriptionCandidates(tab, owner);
         if (candidates.Count == 0) return null;
         string relaunch = Dialog.Clean("MODOPTIONS_NEEDSRELAUNCH");
         TextMenuExt.EaseInSubHeaderExt? warning = candidates.LastOrDefault(description =>
-            DescriptionVisible(description)
+            description.FadeVisible
             && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase)
             && IsWarningColor(description.TextColor));
         if (warning is not null) return warning;
@@ -1351,7 +1348,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
             description.TextColor == Color.Gray);
         if (regular is not null) return regular;
         TextMenuExt.EaseInSubHeaderExt? active = candidates.FirstOrDefault(description =>
-            DescriptionVisible(description)
+            description.FadeVisible
             && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase));
         if (active is not null) return active;
         return candidates.FirstOrDefault(description =>
@@ -2827,9 +2824,9 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
     private static void RenderDescription(TextMenuExt.EaseInSubHeaderExt description,
         MaterialRect rect, MaterialPalette palette, float alpha, bool embedded = false,
         bool listRow = false) {
-        bool regular = description.TextColor == Color.Gray;
-        float descriptionAlpha = regular ? alpha : alpha * Math.Clamp(description.Alpha, 0f, 1f);
-        if (descriptionAlpha <= 0.001f) return;
+        bool regular = embedded || description.TextColor == Color.Gray;
+        float descriptionAlpha = embedded ? alpha : alpha * Math.Clamp(description.Alpha, 0f, 1f);
+        if (!embedded && descriptionAlpha <= 0.001f) return;
         Color accent = regular ? palette.Primary : Color.Lerp(description.TextColor, Color.White, 0.2f);
         Color textColor = regular ? palette.OnSurfaceVariant : accent;
         float inset = embedded ? 24f : listRow ? 0f : 12f;
